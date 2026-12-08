@@ -41,6 +41,7 @@ reward-to-go vs. baseline).
 ## Docs
 - [Notation cheat sheet](docs/notation.md)
 - [highway-v0 spec table](docs/highway_spec.md)
+- [Experiment guide for newcomers](docs/experiment-guide.md) — the whole project explained from zero, with the six slide figures
 
 ## Setup
 
@@ -108,6 +109,20 @@ python experiments/baseline_quality.py
 
 # 9. Record the trained-agent clips (task 43)
 python experiments/record_demo.py --epochs 300 --episodes 2
+
+# 10. The two new episode-level variants (2026-12 additions)
+python experiments/run_batch.py --seeds 0 1 2 --modes vanilla-doc rtg-tbaseline --epochs 300
+
+# 11. Batched variants: A2C+GAE, PPO, and the batch control
+python experiments/train_batch.py --mode vanilla-doc-b8 --seed 0 --episodes 300
+python experiments/train_batch.py --mode a2c-gae --seed 0 --episodes 300
+python experiments/train_batch.py --mode ppo --seed 0 --episodes 300
+python experiments/plot_batch.py
+
+# 12. Verify the estimators before quoting any of these numbers
+python tests/variant_sanity.py
+python tests/ppo_clip_check.py
+python tests/baseline_bias_check.py --n 120
 ```
 
 ## Environment configuration (read before comparing numbers)
@@ -143,6 +158,158 @@ Run the batch before the plots: `plot_results.py` reads whatever CSVs exist in
 
 `measure_variance.py` is separate from `plot_results.py` on purpose — see the
 note under "Variance: two different measurements".
+
+
+## Start here
+
+`docs/experiment-guide.md` explains the whole experiment from zero — the
+problem, the single update rule, all eight variants, the results table, the
+variance measurement and its trap, and the three code traps. It is written for a
+reader who has not seen this repo, and every section has a figure with a caption
+that can be pasted straight into a slide.
+
+```bash
+python experiments/slide_figures_v2.py   # writes docs/figures/slide_v2_*.png
+```
+
+The figures live under `docs/` rather than `results/figures/` because
+`.gitignore` excludes `results/figures/` (regenerable and large). A figure the
+guide embeds by relative path has to be in the repository, or the markdown shows
+a broken image everywhere except the machine that built it.
+
+## Variants
+
+The authoritative list is `src/variants.py`; nothing else enumerates variants.
+Every script reads it, so adding one means editing that file and the trainer
+that knows how to run it, not eleven call sites across four scripts.
+
+| Key | Weight `w_t` | Batch | Trains a critic | Log |
+|---|---|---|---|---|
+| `vanilla` | `R(τ)` — whole-episode return, broadcast | 1 | no | per episode |
+| `vanilla-doc` | `γ^t · G_t` — the form in `docs/notation.md:51` | 1 | no | per episode |
+| `rtg` | `G_t` — reward-to-go | 1 | no | per episode |
+| `rtg-tbaseline` | `G_t − b_t`, `b_t` from **past** episodes | 1 | no | per episode |
+| `baseline` | `G_t − V_φ(s_t)` | 1 | yes | per episode |
+| `vanilla-doc-b8` | `γ^t · G_t`, averaged over 8 episodes | 8 | no | per update |
+| `a2c-gae` | `Â_t` from GAE(λ) | 8 | yes | per update |
+| `ppo` | clipped surrogate on `Â_t`, K epochs per batch | 8 | yes | per update |
+
+Two trainers, because the variants genuinely differ in shape:
+
+```bash
+# one episode per update
+python experiments/train_reinforce.py --mode vanilla-doc --seed 0 --epochs 300
+python experiments/run_batch.py --seeds 0 1 2 --epochs 300
+
+# one batch per update (A2C, PPO, and the batch control)
+python experiments/train_batch.py --mode ppo --seed 0 --episodes 300
+python experiments/train_batch.py --mode a2c-gae --seed 0 --episodes 300
+python experiments/train_batch.py --mode vanilla-doc-b8 --seed 0 --episodes 300
+
+# plots: per-episode figures and per-update figures have separate axes
+python experiments/plot_results.py
+python experiments/plot_batch.py
+```
+
+`train_reinforce.py` refuses to overwrite an existing log unless `--overwrite`
+is passed. It opens the file with mode `"w"`, so a quick `--epochs 30` sanity
+run used to destroy a 300-episode log silently.
+
+### Why `vanilla-doc` exists
+
+`docs/notation.md:51` writes the policy gradient as
+
+```
+∇J(θ) = E_τ [ Σ_t γ^t · G_t · ∇log π_θ(a_t | s_t) ]
+```
+
+but `train_reinforce.py` originally weighted every step by the single scalar
+`G_0`. Those are two different estimators, and the code's version is the
+weaker one: it drops the per-step `γ^t` factor and scores every step with the
+whole episode's return. `vanilla-doc` implements the documented form, so the
+report can say which one it measured. `tests/variant_sanity.py` shows the
+documented form is also strictly less noisy than the broadcast one on a toy
+problem with a known answer.
+
+### Why `vanilla-doc-b8` is a control, not a contribution
+
+It is `vanilla-doc` with 8 episodes averaged into each update, and nothing
+else. Its only purpose is to separate two effects that a naive comparison
+would merge:
+
+```
+vanilla-doc  →  vanilla-doc-b8   = what batch averaging alone buys
+vanilla-doc-b8 → ppo / a2c-gae   = what the rest of the algorithm buys
+```
+
+Without it, "PPO beats vanilla" credits the algorithm for the batch.
+
+### Why `rtg-tbaseline` is locked to batch 1
+
+Its baseline is the mean of `G_t` at each timestep over **past** episodes
+(Greensmith et al., 2004). If that mean were taken from the current batch, it
+would be a function of the sampled actions in that batch, the score-function
+identity `E[b_t · ∇log π] = 0` would stop holding, and the estimator would
+pick up real bias. `src/variants.py:resolve_batch` refuses a batch > 1 for this
+variant rather than quietly producing a biased number.
+
+### Verify the estimators before trusting them
+
+```bash
+python tests/variant_sanity.py    # all four episode-level weights are unbiased
+python tests/ppo_clip_check.py    # clipping is live; 1 epoch of PPO == 1 A2C step
+python tests/estimator_sanity.py  # the original three, independent of src/weights
+```
+
+`ppo_clip_check.py` is worth reading if you ever write PPO by hand. With one
+update per batch the ratio `π_new/π_old` is exactly 1, `min(unclipped, clipped)`
+always picks the unclipped term, and the algorithm is REINFORCE with extra
+bookkeeping. At `lr = 1e-3` the ratio moves by ~0.5% per epoch and the clip
+fraction stays at 0.000 for every update — which looks like a healthy run and
+proves nothing. The test forces `lr = 0.15` to show the clip term does engage.
+
+
+## Variants considered and rejected
+
+### SAC (Soft Actor-Critic)
+
+Considered as a "different family" comparison and rejected. Three independent
+reasons, each sufficient on its own:
+
+1. **It does not share the update rule.** Every variant in this repo estimates
+   the same quantity,
+
+   ```
+   ∇J(θ) = E_τ [ Σ_t w_t ∇log π_θ(a_t|s_t) ]
+   ```
+
+   and differs only in `w_t`. That is what makes the comparison a comparison of
+   *estimators* and what lets the report claim "same update rule, different
+   weight". SAC is off-policy: it learns `Q_φ(s,a)` from a replay buffer, uses
+   twin critics with a `min` target, target networks with Polyak averaging, and
+   a learned entropy temperature. It is a different algorithm family, not a
+   different weight. Putting it in the same table would break the deck's one
+   organising claim instead of extending it.
+
+2. **The environment is the wrong shape.** `highway-v0` ships
+   `DiscreteMetaAction` — five buttons. SAC's advantages come from continuous
+   control, where the squashed-Gaussian policy and the entropy term do real
+   work. A discrete-action SAC exists but in that form it is a different, less
+   well-tested algorithm, and its sample efficiency edge — the main reason to
+   reach for it — is measured in environment steps, which is not the unit this
+   project logs.
+
+3. **The comparison would be invalid as drawn.** SAC is off-policy and is
+   fairly measured in *steps*; every curve here is in *episodes* (and the
+   batched ones in *updates*). Overlaying them answers a question nobody asked
+   and invites the reader to conclude "SAC learns faster" when the two lines
+   are counting different things.
+
+If an off-policy comparison is wanted later, the honest version is a separate
+report with a step-based x axis, a replay buffer, and a target network — not
+one more row in this table. What this project uses instead, to answer "did we
+learn anything at all", is a random-policy baseline evaluated on the same seeds
+(`experiments/record_demo.py`).
 
 
 ## Weekly Progress

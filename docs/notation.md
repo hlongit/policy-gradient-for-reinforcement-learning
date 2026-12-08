@@ -50,3 +50,33 @@ symbols and actual code variables.
 J(\theta) = \mathbb{E}_{\tau \sim \pi_\theta}[R(\tau)], \quad R(\tau) = \sum_{t=0}^{T-1} \gamma^{t} r_t = G_0
 \nabla_\theta J(\theta) = \mathbb{E}_\tau \left[ \sum_{t=0}^{T-1} \gamma^{t} G_t \nabla_\theta \log \pi_\theta(a_t \mid s_t) \right]
 ```
+
+## The weight `w_t`, and which code path implements which form
+
+Every estimator in this repo is the same expectation with a different `w_t`:
+
+```latex
+\nabla_\theta J(\theta) = \mathbb{E}_\tau \left[ \sum_{t=0}^{T-1} w_t \, \nabla_\theta \log \pi_\theta(a_t \mid s_t) \right]
+```
+
+| Variant | `w_t` | Where |
+|---|---|---|
+| `vanilla` | `G_0` (one scalar, broadcast) | `src/weights.py:weights_vanilla` |
+| `vanilla-doc` | `γ^t · G_t` | `src/weights.py:weights_vanilla_doc` |
+| `rtg` | `G_t` | `src/weights.py:weights_rtg` |
+| `rtg-tbaseline` | `G_t − b_t` | `src/weights.py:TimeBaseline` |
+| `baseline` | `G_t − V_φ(s_t)` | `experiments/train_reinforce.py` |
+| `a2c-gae` | `Â_t` from GAE(λ) | `experiments/train_batch.py` |
+| `ppo` | clipped surrogate on `Â_t` | `experiments/train_batch.py` |
+
+> **Why both `vanilla` and `vanilla-doc` exist.** The equation above (line 51)
+> uses `γ^t · G_t`. The first implementation in this repo weighted every step by
+> the single scalar `G_0` and had no per-step `γ^t`. That is a different — and
+> strictly noisier — estimator, so it is kept under its own name (`vanilla`) and
+> the documented form is implemented separately (`vanilla-doc`). Any table that
+> quotes "vanilla" must say which one it means.
+
+> **GAE.** `δ_t = r_t + γV(s_{t+1}) − V(s_t)` and
+> `Â_t = δ_t + γλ·Â_{t+1}`, with `λ = 1` recovering reward-to-go and `λ = 0`
+> giving one-step TD. The bootstrap is dropped only on true termination, not on
+> a 40-step timeout; conflating the two biases the critic against long episodes.

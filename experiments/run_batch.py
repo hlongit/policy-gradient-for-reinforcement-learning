@@ -32,7 +32,10 @@ ROOT = Path(__file__).resolve().parents[1]
 LOG_DIR = ROOT / "results" / "logs"
 TRAIN = ROOT / "experiments" / "train_reinforce.py"
 
-MODES = ("vanilla", "rtg", "baseline")
+sys.path.insert(0, str(ROOT))
+from src.variants import TRAIN_MODES  # noqa: E402
+
+MODES = TRAIN_MODES
 
 
 def rows_in(path: Path) -> int:
@@ -65,6 +68,20 @@ def main() -> int:
 
     LOG_DIR.mkdir(parents=True, exist_ok=True)
 
+    # A2C and PPO are batch algorithms; this runner drives the
+    # one-episode-per-update loop. Route them to their own script rather than
+    # silently training something else under their name.
+    from src.variants import VARIANTS
+    batch_only = [m for m in args.modes
+                  if m not in VARIANTS or VARIANTS[m].min_batch > 1]
+    if batch_only:
+        print(f"{batch_only} need a batch per update and are trained by "
+              f"experiments/train_batch.py --mode <variant>.")
+        print("They are excluded from this runner on purpose.")
+        args.modes = [m for m in args.modes if m not in batch_only]
+        if not args.modes:
+            return 1
+
     runs = [(s, m) for s in args.seeds for m in args.modes]
     print(f"batch: {len(runs)} runs "
           f"({len(args.seeds)} seeds x {len(args.modes)} variants), "
@@ -77,6 +94,10 @@ def main() -> int:
         csv_path = LOG_DIR / f"reinforce_{seed}_{mode}.csv"
         done = rows_in(csv_path)
 
+        # A longer log already on disk is the best evidence the run happened.
+        # Overwriting it with a shorter one destroys data that took minutes to
+        # produce and cannot be regenerated identically. `--force` is the
+        # explicit opt-in, not the default.
         if not args.force and done >= args.epochs:
             print(f"[{i}/{len(runs)}] {mode:<9} seed={seed}  "
                   f"skip ({done} rows already logged)")
@@ -86,7 +107,8 @@ def main() -> int:
         t0 = time.time()
         proc = subprocess.run(
             [sys.executable, str(TRAIN),
-             "--mode", mode, "--seed", str(seed), "--epochs", str(args.epochs)],
+             "--mode", mode, "--seed", str(seed), "--epochs", str(args.epochs),
+             "--overwrite"],
             cwd=str(ROOT), capture_output=True, text=True,
         )
         dt = time.time() - t0

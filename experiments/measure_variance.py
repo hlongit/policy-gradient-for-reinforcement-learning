@@ -63,6 +63,8 @@ from torch.optim import Adam
 
 from src.policy import PolicyNetwork
 from src.returns import reward_to_go, total_trajectory_return
+from src.variants import COLOURS as PALETTE
+from src.variants import OFFLINE_MEASURABLE
 
 OUT = ROOT / "results" / "figures"
 OUT.mkdir(parents=True, exist_ok=True)
@@ -154,29 +156,50 @@ def collect(policy, n: int, seed0: int = 5000):
     return batch
 
 
-def gradient_norm_per_variant(policy, batch, baseline_fn):
-    """For each trajectory, compute g_hat for all three variants.
+def gradient_norm_per_variant(policy, batch, baseline_fn, warm_batch=()):
+    """For each trajectory, compute g_hat for every offline-measurable variant.
 
-    Returns {variant: array of shape (n,)} where each entry is that
-    trajectory's gradient estimate flattened to a vector — kept as a tensor so
-    the parameter-space variance can be computed by stacking.
+    Returns {variant: tensor (n, n_params)} — one flattened gradient estimate
+    per trajectory, so the parameter-space variance can be computed by stacking.
+
+    Only variants in `src.variants.OFFLINE_MEASURABLE` are handled. A2C and PPO
+    are excluded on purpose: their estimator is a function of the whole batch
+    and of a critic trained on that same batch, so "the gradient of one
+    trajectory" is not a well-defined quantity to measure the variance of.
+
+    rtg-tbaseline needs care. Its baseline b_t must be built from episodes that
+    PRECEDE the one being scored, or b_t becomes a function of the sampled
+    actions and the estimator is biased (see src/weights.py:TimeBaseline). So
+    the accumulator is warmed up on `warm_batch` (the fit half) and only then
+    starts scoring, still updating after each scored trajectory.
     """
-    n_params = sum(p.numel() for p in policy.parameters())
-    out = {"vanilla": [], "rtg": [], "baseline": []}
+    from src.weights import TimeBaseline, compute_weights
+
+    out: dict[str, list[torch.Tensor]] = {k: [] for k in OFFLINE_MEASURABLE}
+
+    tb = TimeBaseline()
+    for _, _, rewards in warm_batch:
+        tb.update(reward_to_go(rewards, GAMMA))
+    if warm_batch:
+        print(f"   time-baseline warmed on {len(warm_batch)} held-out "
+              f"trajectories before scoring")
 
     for obs_t, logp_t, rewards in batch:
         g_t = reward_to_go(rewards, GAMMA)
 
-        weights = {
-            "vanilla": total_trajectory_return(rewards, GAMMA).expand_as(logp_t),
-            "rtg": g_t,
-            "baseline": g_t - baseline_fn(obs_t, g_t),
-        }
+        weights = {}
+        for name in OFFLINE_MEASURABLE:
+            if name == "rtg-tbaseline":
+                weights[name] = g_t - tb.value(g_t)
+            elif name in ("baseline",):
+                weights[name] = g_t - baseline_fn(obs_t, g_t)
+            else:
+                weights[name] = compute_weights(name, rewards, logp_t, GAMMA)
 
         for name, w in weights.items():
             policy.zero_grad(set_to_none=True)
             loss = -(logp_t * w.detach()).mean()
-            loss.backward(retain_graph=True)   # reused across the 3 variants
+            loss.backward(retain_graph=True)   # reused across the variants
             flat = torch.cat([
                 p.grad.detach().reshape(-1) if p.grad is not None
                 else torch.zeros(p.numel())
@@ -184,6 +207,9 @@ def gradient_norm_per_variant(policy, batch, baseline_fn):
             ])
             out[name].append(flat.clone())
         policy.zero_grad(set_to_none=True)
+
+        # Fold in AFTER scoring, so this trajectory never sets its own baseline.
+        tb.update(g_t)
 
     return {k: torch.stack(v) for k, v in out.items()}
 
@@ -233,14 +259,17 @@ def main() -> int:
           f"measuring on {len(eval_batch)} held-out ones")
 
     print("\n3. computing the gradient estimate for each trajectory...")
-    grads = gradient_norm_per_variant(policy, eval_batch, baseline_fn)
+    # The fit half also warms the time-dependent baseline for rtg-tbaseline, so
+    # that variant's b_t is built from trajectories it never scores.
+    grads = gradient_norm_per_variant(policy, eval_batch, baseline_fn,
+                                      warm_batch=fit_batch)
 
     print("\n=== variance of the gradient estimator ===")
-    print(f"{'variant':<10}{'trace(Cov)':>14}{'mean |g|':>12}{'rel. to vanilla':>18}")
-    print("-" * 56)
+    print(f"{'variant':<16}{'trace(Cov)':>14}{'mean |g|':>12}{'rel. to vanilla':>18}")
+    print("-" * 60)
     stats = {}
     trace_vanilla = None
-    for name in ("vanilla", "rtg", "baseline"):
+    for name in grads:
         g = grads[name]
         var = g.var(dim=0, unbiased=True).sum().item()
         mean_norm = g.norm(dim=1).mean().item()
@@ -249,7 +278,7 @@ def main() -> int:
         ratio = var / trace_vanilla if trace_vanilla else float("nan")
         stats[name] = {"trace_cov": var, "mean_norm": mean_norm,
                        "relative": ratio}
-        print(f"{name:<10}{var:>14.2f}{mean_norm:>12.3f}{ratio:>17.2f}x")
+        print(f"{name:<16}{var:>14.2f}{mean_norm:>12.3f}{ratio:>17.2f}x")
 
     # ------------------------------------------------------------------
     # Scale-free variance.
@@ -267,7 +296,7 @@ def main() -> int:
     print(f"{'variant':<10}{'trace/|E g|^2':>16}{'rel. to vanilla':>18}")
     print("-" * 44)
     snr_vanilla = None
-    for name in ("vanilla", "rtg", "baseline"):
+    for name in grads:
         s = stats[name]
         norm = s["trace_cov"] / s["mean_norm"] ** 2
         if name == "vanilla":
@@ -277,7 +306,7 @@ def main() -> int:
         print(f"{name:<10}{norm:>16.3f}{s['relative_normalised']:>17.2f}x")
 
     print("\n  (mean of the estimate should be ~equal across variants:")
-    for name in ("vanilla", "rtg", "baseline"):
+    for name in grads:
         m = grads[name].mean(dim=0)
         print(f"    {name:<10} |E[g]| = {m.norm().item():.4f}")
 
@@ -311,11 +340,11 @@ def main() -> int:
     print(f"{'variant':<10}{'E[Var(u.g)]':>14}{'rel. to vanilla':>18}")
     print("-" * 42)
     proj = {}
-    for name in ("vanilla", "rtg", "baseline"):
+    for name in grads:
         P = grads[name] @ U                       # (n, K)
         proj[name] = P.var(dim=0, unbiased=True).mean().item()
     base_v = proj["vanilla"]
-    for name in ("vanilla", "rtg", "baseline"):
+    for name in grads:
         v = proj[name]
         stats[name]["proj_var"] = v
         stats[name]["proj_rel"] = v / base_v
@@ -332,21 +361,31 @@ def main() -> int:
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    COLOURS = {"vanilla": "#C0504D", "rtg": "#4F81BD", "baseline": "#26A9E0"}
-    LABELS = {"vanilla": "Vanilla\nw = R(τ)",
-              "rtg": "Reward-to-go\nw = G_t",
-              # the baseline here is a linear least-squares fit of V(s), not a
-              # trained critic network — label it for what it is
-              "baseline": "RTG + linear baseline\nw = G_t − (aᵀs + b)"}
+    COLOURS = PALETTE
+    # Short two-line labels for a bar chart axis. Kept local because the plot
+    # needs the WEIGHT formula on the tick, not the variant's display name.
+    LABELS = {
+        "vanilla": "Vanilla\nw = R(τ)",
+        "vanilla-doc": "Vanilla (doc)\nw = γ^t·G_t",
+        "rtg": "Reward-to-go\nw = G_t",
+        # the baseline here is a linear least-squares fit of V(s), not a
+        # trained critic network — label it for what it is
+        "baseline": "RTG + linear baseline\nw = G_t − (aᵀs + b)",
+        "rtg-tbaseline": "RTG + time baseline\nw = G_t − b_t",
+    }
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.5, 4.6), dpi=150,
+    names = list(stats)          # every variant that was measured
+    n_bars = len(names)
+    vals = [stats[n]["proj_var"] for n in names]
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(5.0 + 2.2 * n_bars, 4.6),
+                                   dpi=150,
                                    gridspec_kw={"width_ratios": [1, 1.15]})
 
-    names = ["vanilla", "rtg", "baseline"]
-    vals = [stats[n]["proj_var"] for n in names]
-    bars = ax1.bar(range(3), vals, color=[COLOURS[n] for n in names], width=0.62)
-    ax1.set_xticks(range(3))
-    ax1.set_xticklabels([LABELS[n] for n in names], fontsize=9)
+    bars = ax1.bar(range(n_bars), vals, color=[COLOURS[n] for n in names],
+                   width=0.62)
+    ax1.set_xticks(range(n_bars))
+    ax1.set_xticklabels([LABELS[n] for n in names], fontsize=8.5)
     ax1.set_ylabel("E[Var(u · ĝ)]   (random directions)")
     ax1.set_title("Estimator variance (random projection)\n"
                   f"{args.n} trajectories, identical batch for all variants",
@@ -366,8 +405,8 @@ def main() -> int:
                     proj, s=7, alpha=0.35, color=COLOURS[n])
         ax2.hlines(proj.mean(), i - 0.28, i + 0.28, color=COLOURS[n],
                    linewidth=2.2, label=f"mean {proj.mean():.3f}")
-    ax2.set_xticks(range(3))
-    ax2.set_xticklabels([LABELS[n] for n in names], fontsize=9)
+    ax2.set_xticks(range(n_bars))
+    ax2.set_xticklabels([LABELS[n] for n in names], fontsize=8.5)
     ax2.set_ylabel("u · ĝ  per trajectory (one random u)")
     ax2.set_title("Per-trajectory projected estimate", fontsize=10)
     ax2.grid(True, alpha=0.25, linestyle=":")
@@ -375,7 +414,7 @@ def main() -> int:
     ax2.legend(frameon=False, fontsize=8)
 
     fig.suptitle("Gradient-estimator variance on highway-v0  "
-                 "(policy frozen after training; baseline fitted on a held-out "
+                 "(policy frozen after training; baselines fitted on a held-out "
                  "split, measured on the rest)", fontsize=9.5)
     fig.tight_layout()
     out = OUT / "variance_comparison.png"

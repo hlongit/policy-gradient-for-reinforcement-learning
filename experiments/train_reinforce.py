@@ -1,14 +1,17 @@
-"""REINFORCE training loop — vanilla, reward-to-go, and learned-baseline.
+"""REINFORCE training loop — every one-episode-per-update variant.
 
-Variants
---------
-vanilla   weight = R(tau)                 the whole-episode return, broadcast
-rtg       weight = G_t                    reward-to-go, per step
-baseline  weight = G_t - V_phi(s_t)       reward-to-go minus a learned critic value
+Variants (the authoritative list lives in src/variants.py)
+----------------------------------------------------------
+vanilla        weight = R(tau)                  whole-episode return, broadcast
+vanilla-doc    weight = gamma^t * G_t           the form in docs/notation.md:51
+rtg            weight = G_t                     reward-to-go, per step
+rtg-tbaseline  weight = G_t - b_t               b_t from PAST episodes only
+baseline       weight = G_t - V_phi(s_t)        reward-to-go minus a learned critic
 
-All three are unbiased estimators of the same policy gradient; they differ only
-in variance. `baseline` adds a critic trained by regression onto the sampled
-returns, which is why it needs a second optimiser.
+All five are estimators of the same policy gradient and differ only in `w_t`;
+`baseline` additionally trains a critic by regression onto the sampled returns,
+which is why it needs a second optimiser. The weight functions themselves live
+in `src/weights.py` so that this script and `measure_variance.py` cannot drift.
 
 Architecture matches src/policy.py (25 -> 128 -> 128 -> 5 softmax) and
 src/critic.py (25 -> 128 -> 128 -> 1).
@@ -18,11 +21,16 @@ Run with:
 
 Outputs:
     results/logs/reinforce_{seed}_{mode}.csv
-        columns: episode, total_return, steps, loss, grad_norm, critic_loss
+        columns: episode, total_return, steps, loss, grad_norm, critic_loss,
+                 mode
 
 `grad_norm` is the L2 norm of the policy gradient before the optimiser step
 (task 41). It is logged for every variant so the plots can show how the
 gradient scale evolves, not just the return.
+
+`mode` was appended to the header so a merged CSV stays self-describing. The
+existing columns keep their names and order, so `plot_results.py`,
+`run_batch.py` and `measure_variance.py` read the old logs unchanged.
 """
 
 import argparse
@@ -39,7 +47,9 @@ from torch.optim import Adam
 
 from src.critic import ValueNetwork, critic_loss
 from src.policy import PolicyNetwork
-from src.returns import reward_to_go, total_trajectory_return
+from src.returns import reward_to_go
+from src.variants import TRAIN_MODES, get as get_variant
+from src.weights import TimeBaseline, compute_weights
 
 LOG_DIR = Path("results/logs")
 LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -51,7 +61,7 @@ LR = 1e-3
 CRITIC_LR = 1e-2        # the critic regresses onto a bounded target; it can
                         # take a larger step than the policy without oscillating
 
-MODES = ("vanilla", "rtg", "baseline")
+MODES = TRAIN_MODES
 
 # ---------------------------------------------------------------------------
 # Environment configuration — read this before comparing to another run.
@@ -71,7 +81,7 @@ ENV_CONFIG = {"vehicles_count": 20}
 
 
 CSV_HEADER = ["episode", "total_return", "steps", "loss", "grad_norm",
-              "critic_loss"]
+              "critic_loss", "mode"]
 
 
 def collect_trajectory(env, model, seed: int):
@@ -124,8 +134,15 @@ def grad_norm(module: torch.nn.Module) -> float:
 def train_one_mode(mode: str, seed: int, epochs: int, gamma: float, lr: float,
                    critic_lr: float = CRITIC_LR):
     """Train one REINFORCE variant and return per-episode returns."""
-    if mode not in MODES:
-        raise ValueError(f"unknown mode {mode!r}; expected one of {MODES}")
+    spec = get_variant(mode)          # raises ValueError listing valid modes
+
+    if spec.min_batch > 1:
+        raise SystemExit(
+            f"{mode} needs a batch of at least {spec.min_batch} episodes per "
+            f"update and is trained by experiments/train_batch.py, not by this "
+            f"one-episode-per-update loop. Use:\n"
+            f"    python experiments/train_batch.py --mode {mode} --seed {seed}"
+        )
 
     torch.manual_seed(seed)
 
@@ -141,15 +158,20 @@ def train_one_mode(mode: str, seed: int, epochs: int, gamma: float, lr: float,
 
     critic = None
     critic_opt = None
-    if mode == "baseline":
+    if spec.uses_critic:
         critic = ValueNetwork(obs_dim=25)
         critic_opt = Adam(critic.parameters(), lr=critic_lr)
+
+    # Running time-dependent baseline for rtg-tbaseline. Fed only AFTER the
+    # weights of an episode have been computed, so b_t never sees the episode
+    # it is scoring (see src/weights.py:TimeBaseline).
+    t_baseline = TimeBaseline() if mode == "rtg-tbaseline" else None
 
     # Re-seed AFTER constructing the networks.
     #
     # `baseline` builds a second network, and its weight init draws from the
-    # global RNG. Without this re-seed the three variants would start from the
-    # same policy but consume different random streams for action sampling, so
+    # global RNG. Without this re-seed the variants would start from the same
+    # policy but consume different random streams for action sampling, so
     # episode 0 would already differ — and the comparison across variants would
     # mix "different estimator" with "different sampling noise". Re-seeding
     # here gives every variant the same initial policy and the same action
@@ -172,14 +194,17 @@ def train_one_mode(mode: str, seed: int, epochs: int, gamma: float, lr: float,
         c_loss_value = float("nan")
 
         # --- choose the weight ------------------------------------------
-        if mode == "vanilla":
-            # one scalar for the whole episode, broadcast over the T steps
-            weights = total_trajectory_return(rewards, gamma).expand_as(log_probs_t)
+        # vanilla / vanilla-doc / rtg are pure functions of (rewards, gamma)
+        # and live in src/weights.py so measure_variance.py shares them.
+        if mode in ("vanilla", "vanilla-doc", "rtg"):
+            weights = compute_weights(mode, rewards, log_probs_t, gamma)
 
-        elif mode == "rtg":
-            weights = g_t
+        elif mode == "rtg-tbaseline":
+            # Baseline from PAST episodes only. `value()` reads the accumulator
+            # without touching it; `update()` below runs after the step.
+            weights = g_t - t_baseline.value(g_t)
 
-        else:  # baseline
+        else:  # baseline (learned critic)
             obs_batch = torch.stack(obs_list)          # (T, 25)
             values = critic(obs_batch).squeeze(-1)     # (T,) with graph in phi
             c_loss = critic_loss(values, g_t)
@@ -202,6 +227,11 @@ def train_one_mode(mode: str, seed: int, epochs: int, gamma: float, lr: float,
         g_norm = grad_norm(model)      # BEFORE step: grads still present
         optimizer.step()
 
+        # Fold this episode into the running baseline AFTER the update, so the
+        # next episode's b_t is built only from episodes already finished.
+        if t_baseline is not None:
+            t_baseline.update(g_t)
+
         episode_return = float(sum(rewards))
         returns_log.append(episode_return)
 
@@ -209,11 +239,12 @@ def train_one_mode(mode: str, seed: int, epochs: int, gamma: float, lr: float,
             csv.writer(f).writerow([
                 epoch, episode_return, len(rewards),
                 round(float(loss.item()), 6), round(g_norm, 6),
-                round(c_loss_value, 6) if mode == "baseline" else "",
+                round(c_loss_value, 6) if spec.uses_critic else "",
+                mode,
             ])
 
         if (epoch + 1) % 5 == 0 or epoch == 0:
-            extra = f"  critic {c_loss_value:7.4f}" if mode == "baseline" else ""
+            extra = f"  critic {c_loss_value:7.4f}" if spec.uses_critic else ""
             print(
                 f"[{mode} seed={seed}] epoch {epoch:3d}  "
                 f"return {episode_return:6.2f}  steps {len(rewards):2d}  "
@@ -232,13 +263,31 @@ def main():
     parser.add_argument("--gamma", type=float, default=GAMMA)
     parser.add_argument("--lr", type=float, default=LR)
     parser.add_argument("--critic-lr", type=float, default=CRITIC_LR)
+    parser.add_argument("--overwrite", action="store_true",
+                        help="replace an existing log for this (seed, mode)")
     args = parser.parse_args()
+
+    # The log is opened with mode "w", so a run of a different length silently
+    # destroys the previous one. That is how a 300-episode baseline can be
+    # lost to a quick `--epochs 30` sanity run. Refuse by default; the batch
+    # runner passes --overwrite because it does its own skip/resume logic.
+    csv_path = LOG_DIR / f"reinforce_{args.seed}_{args.mode}.csv"
+    if csv_path.exists() and not args.overwrite:
+        with open(csv_path, encoding="utf-8") as f:
+            n_rows = max(0, sum(1 for _ in f) - 1)
+        raise SystemExit(
+            f"{csv_path} already exists ({n_rows} episodes).\n"
+            f"Refusing to overwrite. Either:\n"
+            f"  - pick another seed, or\n"
+            f"  - move the file aside, or\n"
+            f"  - pass --overwrite if the old log is expendable."
+        )
 
     print(f"Training REINFORCE ({args.mode}) seed={args.seed} "
           f"epochs={args.epochs} gamma={args.gamma} lr={args.lr}")
     train_one_mode(args.mode, args.seed, args.epochs, args.gamma, args.lr,
                    args.critic_lr)
-    print(f"Done. CSV log: results/logs/reinforce_{args.seed}_{args.mode}.csv")
+    print(f"Done. CSV log: {csv_path}")
 
 
 if __name__ == "__main__":

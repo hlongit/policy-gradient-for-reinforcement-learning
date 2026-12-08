@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import sys
 from collections import defaultdict
 from pathlib import Path
 
@@ -43,67 +44,33 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 LOG_DIR = ROOT / "results" / "logs"
 
-MODES = ("vanilla", "rtg", "baseline")
+sys.path.insert(0, str(ROOT))
+from src.variants import COLOURS, LABELS, TRAIN_MODES  # noqa: E402
+
+MODES = TRAIN_MODES
 
 # Which variants the figures actually draw. Set from --modes on the command
-# line; defaults to all three. Narrowing it matters when only some variants
-# have a full 300-episode run: plotting a 30-episode log next to a 300-episode
-# one draws a comparison that does not exist.
+# line; defaults to every variant that has logs. Narrowing it matters when only
+# some variants have a full 300-episode run: plotting a 30-episode log next to
+# a 300-episode one draws a comparison that does not exist.
 MODES_TO_PLOT = MODES
-
-LABELS = {
-    "vanilla": "Vanilla REINFORCE",
-    "rtg": "Reward-to-go",
-    "baseline": "Reward-to-go + learned baseline",
-}
-COLOURS = {
-    "vanilla": "#C0504D",
-    "rtg": "#4F81BD",
-    "baseline": "#26A9E0",
-}
 
 
 # --------------------------------------------------------------------- io
-def load(seed: int, mode: str) -> dict[str, np.ndarray]:
-    """Load one run's CSV into column arrays. Missing file -> empty arrays."""
-    path = LOG_DIR / f"reinforce_{seed}_{mode}.csv"
-    if not path.exists():
-        return {}
-    cols: dict[str, list[float]] = defaultdict(list)
-    with open(path, encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            for key in ("episode", "total_return", "steps", "loss", "grad_norm"):
-                raw = row.get(key, "")
-                if raw not in ("", None):
-                    cols[key].append(float(raw))
-    return {k: np.asarray(v, dtype=float) for k, v in cols.items()}
+# Log reading lives in src/logs.py: two formats exist now (one row per episode
+# from train_reinforce.py, one row per update from train_batch.py) and every
+# reader has to be explicit about which unit its x axis is in.
+from src.logs import discover_seeds, load_run, stack_runs  # noqa: E402
 
 
-def discover_seeds(modes=MODES) -> list[int]:
-    seeds = set()
-    for p in LOG_DIR.glob("reinforce_*_*.csv"):
-        parts = p.stem.split("_")
-        if len(parts) >= 3 and parts[1].isdigit():
-            seeds.add(int(parts[1]))
-    return sorted(seeds)
-
-
-def stack_runs(seeds: list[int], mode: str, column: str):
-    """Return (episodes, matrix) where rows are seeds, truncated to min length.
-
-    Truncating to the shortest log is what makes `np.std(axis=0)` meaningful:
-    seeds that ran a different number of episodes would otherwise pad with
-    NaN and make the band collapse at the end.
-    """
-    runs = [load(s, mode) for s in seeds]
-    runs = [r for r in runs if r and column in r]
-    if not runs:
-        return None, None
-    n = min(len(r[column]) for r in runs)
-    if n == 0:
-        return None, None
-    mat = np.vstack([r[column][:n] for r in runs])
-    return np.arange(n), mat
+def seeds_for(unit: str) -> list[int]:
+    """Seeds that have a log of the requested unit for any plotted variant."""
+    out = set()
+    for mode in MODES_TO_PLOT:
+        for s in discover_seeds([mode]):
+            if load_run(s, mode).unit == unit:
+                out.add(s)
+    return sorted(out)
 
 
 def smooth(x: np.ndarray, window: int = 5) -> np.ndarray:
@@ -123,7 +90,7 @@ def plot_learning_curves(seeds: list[int], outdir: Path) -> Path | None:
 
     plotted = False
     for mode in MODES_TO_PLOT:
-        eps, mat = stack_runs(seeds, mode, "total_return")
+        eps, mat = stack_runs(seeds, mode, "ret", unit="episode")
         if eps is None:
             continue
         mean = mat.mean(axis=0)
@@ -184,7 +151,7 @@ def plot_variance_comparison(seeds: list[int], outdir: Path) -> Path | None:
     within_means: dict[str, float] = {}
 
     for mode in MODES_TO_PLOT:
-        eps, mat = stack_runs(seeds, mode, "total_return")
+        eps, mat = stack_runs(seeds, mode, "ret", unit="episode")
         if eps is None:
             continue
         any_data = True
@@ -245,7 +212,7 @@ def plot_gradient_norms(seeds: list[int], outdir: Path) -> Path | None:
 
     plotted = False
     for mode in MODES_TO_PLOT:
-        eps, mat = stack_runs(seeds, mode, "grad_norm")
+        eps, mat = stack_runs(seeds, mode, "grad_norm", unit="episode")
         if eps is None:
             continue
         mean = mat.mean(axis=0)
@@ -279,11 +246,21 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--outdir", default=str(ROOT / "results" / "figures"))
     ap.add_argument("--seeds", type=int, nargs="+", default=None)
-    ap.add_argument("--modes", nargs="+", default=list(MODES), choices=MODES,
-                    help="variants to draw; pass only those with equal-length logs")
+    ap.add_argument("--modes", nargs="+", default=None, choices=MODES,
+                    help="variants to draw; defaults to those with logs")
     args = ap.parse_args()
 
-    MODES_TO_PLOT = tuple(args.modes)
+    if args.modes:
+        MODES_TO_PLOT = tuple(args.modes)
+    else:
+        # Default to the variants that actually have logs. `--modes` with a
+        # variant that was never trained would otherwise draw nothing and
+        # leave the reader wondering whether the run failed or was skipped.
+        MODES_TO_PLOT = tuple(
+            m for m in MODES
+            if any(LOG_DIR.glob(f"reinforce_*_{m}.csv"))
+            or any(LOG_DIR.glob(f"batch_*_{m}.csv"))
+        ) or MODES
 
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
@@ -293,11 +270,29 @@ def main() -> int:
         print(f"no CSVs in {LOG_DIR} — run experiments/run_batch.py first")
         return 1
 
+    # These three figures are per-EPISODE. Batch variants are logged per update
+    # and are plotted by experiments/plot_batch.py, which puts them on their
+    # own axis with their own units.
+    episode_modes = tuple(
+        m for m in MODES_TO_PLOT if load_run(seeds[0], m).unit == "episode"
+    )
+    skipped = [m for m in MODES_TO_PLOT if m not in episode_modes]
+    if skipped:
+        print(f"skipping per-update variants here: {skipped} "
+              f"(use experiments/plot_batch.py)")
+    if not episode_modes:
+        return 1
+
     print(f"seeds found: {seeds}")
     print(f"logs       : {LOG_DIR}")
-    print(f"variants   : {MODES_TO_PLOT}")
+    print(f"variants   : {episode_modes}")
+
+    # Narrow to the per-episode variants before the plot functions run, so a
+    # batch variant cannot reach stack_runs and be silently dropped there.
+    MODES_TO_PLOT = episode_modes
 
     made = []
+
     for fn, title in ((plot_learning_curves, "learning_curves.png"),
                       (plot_variance_comparison, "return_spread.png"),
                       (plot_gradient_norms, "gradient_norms.png")):
