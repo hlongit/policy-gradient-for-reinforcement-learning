@@ -63,6 +63,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -80,6 +81,25 @@ from src.variants import VARIANTS, get as get_variant  # noqa: E402
 
 MANIFEST = ROOT / "experiments" / "sweep_manifest.json"
 SWEEP_ROOT = ROOT / "results" / "sweep"
+
+#: Name of the machine writing the log, so two machines' logs are two files
+#: instead of one file both of them append to. That is the difference between
+#: "git merge" succeeding and "git merge" asking a human to resolve a conflict
+#: in an append-only log — a conflict nobody can resolve correctly, because the
+#: right answer is "keep both halves in arrival order".
+MACHINE = socket.gethostname().split(".")[0].lower() or "local"
+
+
+def log_path(machine: str | None = None) -> Path:
+    """One append-only log per machine. `write_status` reads all of them."""
+    return SWEEP_ROOT / f"sweep_log.{machine or MACHINE}.jsonl"
+
+
+def all_log_paths() -> list[Path]:
+    """Every machine's log that exists, oldest first by name for stability."""
+    if not SWEEP_ROOT.exists():
+        return []
+    return sorted(SWEEP_ROOT.glob("sweep_log*.jsonl"))
 
 #: Trainers this runner knows how to drive.
 TRAINERS = ("reinforce", "batch", "variance")
@@ -390,19 +410,35 @@ def set_aside_partial(spec: RunSpec) -> str:
 
 def append_log(record: dict) -> None:
     """Append-only, one JSON object per line. Never rewritten, so a crash while
-    writing the snapshot cannot lose the history of what already ran."""
+    writing the snapshot cannot lose the history of what already ran.
+
+    Per machine, deliberately. Two machines appending to one file means a git
+    merge conflict in a file whose correct resolution is "both", which no merge
+    tool offers — so the file is never shared in the first place.
+    """
     SWEEP_ROOT.mkdir(parents=True, exist_ok=True)
-    with open(SWEEP_ROOT / "sweep_log.jsonl", "a", encoding="utf-8") as f:
+    with open(log_path(), "a", encoding="utf-8") as f:
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
         f.flush()
 
 
-def write_status() -> None:
-    """A rewritten snapshot for reading. Built from the append-only log, so it
-    can be regenerated after a crash and cannot disagree with the history."""
-    path = SWEEP_ROOT / "sweep_log.jsonl"
+def read_log() -> dict[str, dict]:
+    """Every machine's records, keyed by run_id. Later records win.
+
+    Re-running a failed run appends a new record for the same run_id, so the
+    dict keeps the latest attempt — which is the one whose CSV is on disk.
+
+    A record with no `machine` field predates per-machine logs. Its machine is
+    taken from the filename, which is where the information actually lives —
+    otherwise those records show up as "?" in the status and there is no way to
+    tell a migrated local log from a file somebody renamed by hand.
+    """
     runs: dict[str, dict] = {}
-    if path.exists():
+    for path in all_log_paths():
+        # sweep_log.<machine>.jsonl -> <machine>; the legacy sweep_log.jsonl
+        # has no machine component and is left as "unknown".
+        parts = path.stem.split(".")
+        file_machine = parts[1] if len(parts) > 1 else "unknown"
         with open(path, encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
@@ -412,10 +448,20 @@ def write_status() -> None:
                     rec = json.loads(line)
                 except json.JSONDecodeError:
                     continue          # a torn last line from a kill -9
+                rec.setdefault("machine", file_machine)
                 runs[rec["run_id"]] = rec
+    return runs
+
+
+def write_status() -> None:
+    """A rewritten snapshot for reading. Built from the append-only logs, so it
+    can be regenerated after a crash and cannot disagree with the history."""
+    runs = read_log()
     body = {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "git": dict(zip(("head", "dirty"), git_revision())),
+        "machines": sorted({r.get("machine", "?") for r in runs.values()}),
+        "logs": [p.name for p in all_log_paths()],
         "counts": {},
         "runs": sorted(runs.values(), key=lambda r: (r["block"], r["variant"],
                                                     r["seed"], r["cfg"])),
@@ -451,6 +497,7 @@ def run_one(spec: RunSpec, timeout: float = 0.0) -> dict:
         "variant": spec.variant, "seed": spec.seed, "vehicles": spec.vehicles,
         "epochs": spec.epochs, "cfg": spec.cfg_slug, "hyper": spec.hyper,
         "outdir": str(spec.outdir), "expected_rows": spec.expected_rows,
+        "machine": MACHINE,
         "command": spec.command(),
     }
 
@@ -502,6 +549,31 @@ def run_one(spec: RunSpec, timeout: float = 0.0) -> dict:
     return rec
 
 
+def shard(specs: list[RunSpec], spec: str) -> list[RunSpec]:
+    """Take shard I of N. `spec` is "I/N", 1-based.
+
+    Round-robin over the run ids sorted, so each machine gets a mix of variants
+    and seeds rather than one machine getting all of `ppo` (expensive) and
+    another all of `vanilla` (cheap). Determinism matters more than balance
+    here: if two machines disagreed about the split, both would train the same
+    run and one would overwrite the other's log.
+
+    Sorted by run_id, which contains block, variant, seed, cfg and vehicles —
+    so the order depends on nothing but the manifest, not on dict iteration or
+    on how many workers this machine happens to have.
+    """
+    try:
+        index_text, count_text = spec.split("/")
+        index, count = int(index_text), int(count_text)
+    except ValueError:
+        raise SystemExit(f"--shard wants I/N, e.g. 2/3 (got {spec!r})") from None
+    if not (1 <= index <= count):
+        raise SystemExit(f"--shard {spec}: I must be in 1..{count}")
+    ordered = sorted(specs, key=lambda s: (
+        s.block, s.variant, s.seed, s.cfg_slug, s.vehicles))
+    return ordered[index - 1::count]
+
+
 def fmt(rec: dict) -> str:
     mark = {"ok": "ok  ", "skipped": "skip", "failed": "FAIL",
             "timeout": "TIME"}.get(rec["status"], rec["status"][:4])
@@ -512,13 +584,16 @@ def fmt(rec: dict) -> str:
 
 
 def print_status() -> int:
-    path = SWEEP_ROOT / "sweep_log.jsonl"
-    if not path.exists():
-        print(f"nothing has run yet ({path} does not exist)")
+    paths = all_log_paths()
+    if not paths:
+        print(f"nothing has run yet (no {log_path().name} under "
+              f"{SWEEP_ROOT})")
         return 1
     write_status()
     body = json.loads((SWEEP_ROOT / "sweep_status.json").read_text(encoding="utf-8"))
     print(f"status as of {body['generated_at']}\n")
+    print(f"  logs read: {', '.join(body['logs'])}")
+    print(f"  machines : {', '.join(body['machines'])}\n")
     print("  counts: " + ", ".join(f"{k}={v}" for k, v in sorted(body["counts"].items())))
     print()
     for rec in body["runs"]:
@@ -545,6 +620,23 @@ def main() -> int:
     ap.add_argument("--workers", type=int, default=1,
                     help="concurrent run subprocesses; each gets one BLAS "
                          "thread (see the module docstring)")
+    ap.add_argument("--seeds", type=int, nargs="+", default=None,
+                    help="only these seeds. This is how a block is SPLIT ACROSS "
+                         "MACHINES: log filenames already contain the seed, so "
+                         "disjoint seed sets never collide and the results "
+                         "merge by copying directories, with no renaming and "
+                         "no per-machine bookkeeping. See docs/multi-machine.md.")
+    ap.add_argument("--machine", default="",
+                    help="free-text name of the machine doing the work; "
+                         "recorded in every sweep_log record so a merged log "
+                         "still says where a run happened. Defaults to the "
+                         "hostname.")
+    ap.add_argument("--shard", default=None, metavar="I/N",
+                    help="run only shard I of N (1-based, e.g. 2/3). The split "
+                         "is ROUND-ROBIN over sorted run ids, not a contiguous "
+                         "block: contiguous blocks would hand one machine all "
+                         "the short runs and another all the long ones. "
+                         "Disjoint shards never write the same CSV.")
     ap.add_argument("--timeout", type=float, default=0.0,
                     help="per-run wall-clock limit in seconds; 0 = none. A "
                          "run that exceeds it is killed and logged as timeout")
@@ -555,6 +647,15 @@ def main() -> int:
     ap.add_argument("--status", action="store_true",
                     help="print what has run so far and stop")
     args = ap.parse_args()
+
+    # The machine name decides the log filename, so it has to be set before any
+    # command that touches the log. `--machine` overrides the hostname because
+    # two students can have laptops with the same default Windows hostname, and
+    # a collision would put two machines' records in one file — the exact
+    # problem the per-machine log exists to avoid.
+    global MACHINE
+    if args.machine:
+        MACHINE = re.sub(r"[^a-z0-9_-]+", "-", args.machine.lower()).strip("-")
 
     if args.status:
         return print_status()
@@ -572,11 +673,23 @@ def main() -> int:
               + ("; see the deferred blocks above" if deferred else ""))
         return 1
 
+    if args.seeds:
+        wanted = set(args.seeds)
+        specs = [s for s in specs if s.seed in wanted]
+        if not specs:
+            print(f"no runs for seeds {sorted(wanted)} in the selected blocks")
+            return 1
+
+    if args.shard:
+        specs = shard(specs, args.shard)
+
     if args.dry_run:
         n_blocks = len({s.block for s in specs})
         n_levels = len({s.vehicles for s in specs})
+        n_seeds = len({s.seed for s in specs})
         print(f"{len(specs)} runs ({n_blocks} blocks, "
-              f"{n_levels} difficulty level(s))\n")
+              f"{n_levels} difficulty level(s), {n_seeds} seed(s)), "
+              f"machine={MACHINE}, log={log_path().name}\n")
         for spec in specs:
             print("  " + " ".join(spec.command()))
         return 0
@@ -615,7 +728,7 @@ def main() -> int:
 
     write_status()
     print(f"\n{counts}  in {time.time() - t0:.0f}s")
-    print(f"log    : {rel(SWEEP_ROOT / 'sweep_log.jsonl')}")
+    print(f"log    : {rel(log_path())}")
     print(f"status : {rel(SWEEP_ROOT / 'sweep_status.json')}")
     return 0 if counts.get("failed", 0) == 0 and counts.get("timeout", 0) == 0 else 1
 
