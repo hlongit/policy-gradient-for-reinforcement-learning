@@ -40,6 +40,25 @@
     },
 
     {
+      "name": "steps-probe",
+      "_why": "Not a report block. It measures the one input to the compute budget that is still a guess: how many env steps an episode runs for, per variant, at 50 vehicles. Right now that number is inferred from 20-vehicle logs plus one 304-episode run of `vanilla`, a variant that barely learns, and the two scenarios differ by 1.6x — which is 33h vs 53h of wall clock for the four real blocks. Eight variants x one seed x 60 episodes costs about 1.4h at 4 workers and replaces both scenarios with a number.",
+      "trainer": "auto",
+      "variants": [
+        "vanilla",
+        "vanilla-doc",
+        "rtg",
+        "rtg-tbaseline",
+        "baseline",
+        "vanilla-doc-b8",
+        "a2c-gae",
+        "ppo"
+      ],
+      "seeds": [0],
+      "vehicles": 50,
+      "epochs": 64
+    },
+
+    {
       "name": "t1-seed",
       "_why": "The headline block: rank all eight variants on the same task, at the benchmark difficulty, with enough seeds that a paired test can say something. Produces mean +/- 95% CI and per-seed pairing.",
       "trainer": "auto",
@@ -75,7 +94,7 @@
       "trainer": "auto",
       "variants_from": "t1-seed",
       "top_n": 2,
-      "rank_logdir": "results/sweep/t1-seed/v50",
+      "rank_logdir": "results/sweep/t1-seed/v50/base",
       "rank_seeds": [0, 1, 2],
       "seeds": [0, 1, 2, 3, 4],
       "vehicles": 50,

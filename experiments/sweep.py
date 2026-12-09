@@ -231,8 +231,41 @@ def slugs_of(block: dict) -> list[str]:
             f"in {rank_dir}")
     stats.sort(reverse=True)
     top_n = block.get("top_n", 2)
+
+    # Refuse to rank a block that is not finished. With two of 64 t1-seed runs
+    # on disk this happily produced "top 2 = vanilla, ..." from a single variant
+    # that had logged a bad score — a sweep of the wrong two variants, decided
+    # from almost no data, and looking exactly like a legitimate result. The
+    # check is on the number of usable (variant, seed) pairs, not on the number
+    # of files, so a half-finished block is still refused.
+    rank_seeds = block.get("rank_seeds", [])
+    expected = len(VARIANTS) * len(rank_seeds)
+    have = len(stats) * len(rank_seeds)
+    if have < expected:
+        raise DeferredBlock(
+            f"{block['name']}: ranks {source!r} but only {len(stats)} of "
+            f"{len(VARIANTS)} variants have logs in {rank_dir} "
+            f"({have} of {expected} variant-seed pairs). Ranking a block that "
+            f"is still running picks the top two from whoever finished first.")
+
+    # A variant scoring far below the field is almost always a run that has not
+    # learned yet, because it was measured over the last 50 points of a log that
+    # is still short. Ranking would then promote the two most complete runs
+    # rather than the two best methods. This is a guard against a half-finished
+    # block whose files all LOOK complete enough to read.
+    top_n = block.get("top_n", 2)
+    best = stats[0][0]
+    weak = [(k, v) for v, k in stats if v < 0.5 * best]
+    if weak:
+        raise DeferredBlock(
+            f"{block['name']}: ranks {source!r} but {len(weak)} variant(s) "
+            f"score below half the leader ({best:.2f}): "
+            + ", ".join(f"{k} {v:.2f}" for k, v in weak)
+            + ". Those look like runs that have not trained yet rather than "
+              "weaker methods; ranking now would pick by completeness.")
+
     print(f"  {block['name']} ranked {source}: " +
-          ", ".join(f"{k} {v:.2f}" for v, k in stats))
+          ", ".join(f"{k} {v:.2f}" for v, k in stats[:top_n]))
     return [k for _, k in stats[:top_n]]
 
 
