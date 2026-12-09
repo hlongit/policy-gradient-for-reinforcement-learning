@@ -476,15 +476,32 @@ trả lời 50 xe cần bao nhiêu episode.
   vẫn còn headroom để các biến thể khác nhau.
 - `corr(return, steps) = 0.996` — giữ nguyên quan hệ đã thấy ở 20 xe. Return
   không phải một biến mới, nó vẫn là "sống được bao lâu".
-- **Thời gian đo được: 315 s cho 40 episode = 7.9 s/episode** ở 50 xe, một
-  process, không tranh thread. Đây là con số để tính ngân sách compute, không
-  phải để xếp lịch.
+- **Thời gian đo được: 310.8 s cho 40 episode / 735 bước = 423 ms mỗi bước**
+  ở 50 xe, một process, không tranh thread. Ngân sách compute tính từ **ms mỗi
+  bước**, không từ s/episode: episode dài ngắn khác nhau giữa các biến thể và
+  giữa các giai đoạn học, nên s/episode không phải hằng số.
+- So sánh để thấy vì sao: 20 xe là 155 ms/bước, 50 xe là 423 ms/bước — chi phí
+  tỉ lệ với `vehicles_count`, nên block độ khó 30/40 xe rẻ hơn 50 xe mỗi bước.
 - 40 episode **không đủ** để nói curve đã phẳng. Nó đủ để nói 50 xe không sụp.
   Số episode cuối cùng (300 hay nhiều hơn) do chính run `t1-seed` trả lời, và
   `sweep.py` không tự đổi `epochs` hộ.
 
 Lưu ý: log của pilot nằm ở `results/sweep/t0-pilot/v50/base/`, có cột
 `vehicles=50`, nên không thể bị lẫn với log 20 xe trong `results/logs/`.
+
+### Chỗ tôi đã suy sai một lần — ghi lại để khỏi lặp
+
+Lần đầu tôi so `pilot` (7.77 s/ep, 18.4 bước) với `t1-seed` (7.75 s/ep, 11.2
+bước) và kết luận "phần lớn chi phí là hằng số theo episode, không theo bước".
+Sai. Hai run đó chạy **khác số worker** (1 và 2). Quy về cùng 1 worker:
+
+```
+pilot    18.4 bước × 423 ms = 7.78 s/ep
+t1-seed  11.2 bước × 423 ms = 4.74 s/ep   (không phải 7.75)
+```
+
+Mô hình đúng là **chi phí ≈ bước × 423 ms**, không có hằng số episode lớn.
+Bài học: `s/episode` chỉ so được khi cùng số worker và cùng độ dài episode.
 
 ---
 

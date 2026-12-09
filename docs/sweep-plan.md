@@ -16,8 +16,8 @@ có cột `vehicles` và sidecar JSON mỗi run.
 
 | Block | Trạng thái | Ghi chú |
 |---|---|---|
-| `t0-pilot` | **xong** (1/1 run) | 40 ep @ 50 xe, 315 s → 7.9 s/episode |
-| `t1-seed` | chưa chạy | 64 run (8 biến thể × 8 seed) |
+| `t0-pilot` | **xong** (1/1 run) | 40 ep @ 50 xe, 315 s, 735 bước → **423 ms/bước** |
+| `t1-seed` | **2/64 run** | `vanilla` seed 0, 1 — cả hai 304/304 |
 | `t2-difficulty` | chưa chạy | 48 run (4 biến thể × 3 mức xe × 4 seed) |
 | `t3-hyper` | **bị chặn** | cần log của `t1-seed` để xếp hạng top-2 |
 | `t4-variance` | chưa chạy | 4 run (1 bảng / seed) |
@@ -26,6 +26,121 @@ có cột `vehicles` và sidecar JSON mỗi run.
 Return first-10 12.51 → last-10 18.48, 18% episode chạm trần 40 bước,
 `corr(return, steps) = 0.996`. Nhánh thiết kế vì thế là nhánh "còn tín hiệu",
 tức `t1-seed` giữ nguyên 8 seed.
+
+---
+
+## Mô hình chi phí — ba con số đo được
+
+Ngân sách compute tính từ ba phép đo, không từ ước lượng:
+
+| Đại lượng | Số đo | Nguồn |
+|---|---|---|
+| Chi phí mỗi **bước** @ 50 xe | **423 ms** | `t0-pilot`: 310.8 s / 735 bước, 1 worker |
+| Chi phí mỗi **bước** @ 20 xe | 155 ms | log cũ trong `results/logs/` |
+| Hệ số song song 4 worker | **2.96×** | 8 run × 5,650 bước, 808 s span |
+| Hệ số song song 8 worker | **3.68×** | cùng lô, 649 s span |
+
+Nên `thời gian ≈ bước × 423 ms ÷ hệ số`, và chi phí **tỉ lệ với số xe**: 30 xe
+≈ 254 ms/bước, 40 xe ≈ 338 ms/bước.
+
+### Ẩn số lớn nhất: một episode dài bao nhiêu bước
+
+Đây là chỗ **quyết định toàn bộ ngân sách**, và nó gần như chưa được đo.
+
+Ở 20 xe, log cũ cho thấy biến thể **học được** chạm gần trần 40 bước trong 50
+episode cuối:
+
+| Biến thể | steps/ep (last 50) @ 20v, 3 seed | mean |
+|---|---|---|
+| `vanilla` | 9.1 / 9.6 / 14.4 | 11.0 |
+| `vanilla-doc` | 38.3 / 19.6 / 38.7 | 32.2 |
+| `rtg` | 39.9 / 14.2 / 35.6 | 29.9 |
+| `rtg-tbaseline` | 40.0 / 40.0 / 40.0 | **40.0** |
+
+Còn ở 50 xe thì **chỉ có một phép đo**: `vanilla`, 304 ep, **11.2 bước/ep** —
+nhưng `vanilla` là biến thể gần như không học (8.8 return), nên nó là **ca
+thấp**, không phải ca điển hình.
+
+Nên ngân sách phải chạy hai kịch bản, và chênh nhau **1.6×**:
+
+- **ca thấp:** 50 xe làm episode co lại còn 60% độ dài đo được ở 20 xe (bài
+  khó hơn → đâm sớm hơn).
+- **ca cao:** 50 xe giữ nguyên độ dài như ở 20 xe.
+
+Không có dữ liệu nào chọn giữa hai ca. Đó là lý do dải dưới rộng.
+
+---
+
+## Bốn T — câu hỏi, tiêu chí, số lượng, thời gian
+
+| T | Câu hỏi | Ma trận | Runs | Env-ep | Serial | Wall @4w | Wall @8w |
+|---|---|---|---|---|---|---|---|
+| **T1** | Xếp hạng 8 biến thể có ổn định? | 8 bt × 8 seed × 304 ep @ 50v | **64** | 19,456 | **42–68 h** | **14–23 h** | 11–18 h |
+| **T2** | Kết luận có bền theo độ khó? | 4 lõi × 4 seed × 3 mức (30/40/50) × 304 ep | **48** | 14,592 | **28–46 h** | **9–15 h** | 7.5–12.5 h |
+| **T3** | Người thắng có thắng thật? | top-2 × 3 cấu hình × 5 seed × 304 ep @ 50v | **30** | 9,120 | **23–39 h** | **7.8–13 h** | 6.3–10.5 h |
+| **T4** | Bảng phương sai @ 50 xe | 4 seed × 500 traj + 40 warm | **4** | 2,160 | **5.1 h** | **1.7 h** | 1.4 h |
+| | | | **146** | **45,328** | **98–158 h** | **33–53 h** | **27–43 h** |
+
+T4 không có dải vì bước/ep của nó là warm 40 + rollout cố định, không phụ
+thuộc biến thể nào học giỏi đến đâu.
+
+### Phép đo hạ dải này xuống — 90 phút
+
+Chạy **8 biến thể × 1 seed × 60 episode @ 50 xe**, đọc steps/ep từ CSV:
+
+```bash
+python experiments/sweep.py --blocks steps-probe --workers 4
+```
+
+8 × 60 episode × ~20 bước × 423 ms ÷ 2.96 ≈ **1.4 h**. Đổi lại, dải 33–53 h
+thu về khoảng ±15%, và mọi con số trong bảng trên thành số đo thay vì kịch bản.
+
+Đây là phép đo **rẻ nhất trong toàn bộ kế hoạch tính theo giá trị**: nó không
+trả lời câu hỏi khoa học nào, nhưng nó quyết định ngân sách của ba block lớn
+nhất. Nếu chỉ làm được một việc trước khi thả máy chạy, làm việc này.
+
+### T1 — seed robustness (headline)
+
+- **Tiêu chí đạt:** 64/64 `ok`; mọi CSV 304 dòng (batch variant 38 update);
+  mọi dòng `vehicles=50`; báo cáo có mean ± 95% CI **và** p-value thật.
+- **Vì sao 8 seed:** sign test hai phía với n=4 có p nhỏ nhất **0.125**, n=5 là
+  0.0625 — không kết luận được gì dù hiệu ứng lớn cỡ nào. n=8 → **0.0078**.
+- **Đã có:** `vanilla` seed 0 và 1, 304/304, 11.2 bước/ep — tức 2 run rẻ nhất
+  của block, và đúng biến thể ít tốn thời gian nhất. Không dùng chúng để suy
+  thời gian của 62 run còn lại.
+- **Còn lại:** 62 run.
+
+### T2 — difficulty robustness
+
+- **Tiêu chí đạt:** ba mức × 4 biến thể, đặt cạnh ô **20 xe đã có** thành bốn
+  điểm; hình "thứ hạng × độ khó".
+- **Cả hai kết cục đều là kết quả:** thứ hạng đảo, hoặc mọi thứ sụp về nhau ở
+  một mức nào đó ("phương pháp bền tới khoảng X xe").
+- **Rẻ hơn T1 dù cùng số mức:** 30/40 xe có ms/bước thấp hơn 50 xe.
+- **Phụ thuộc:** không.
+
+### T3 — hyperparameter sensitivity
+
+- **Tiêu chí đạt:** thứ hạng có đảo khi đổi γ/λ/lr trong khoảng khảo sát không.
+- **Bị chặn thật:** đọc log T1 để xếp hạng top-2.
+- **Cẩn thận:** grid khai theo **họ**; C3 của hai họ không cùng nghĩa.
+- **Cùng số run với T2 nhưng đắt hơn:** toàn bộ ở 50 xe.
+
+### T4 — variance @ 50 xe
+
+- **Tiêu chí đạt:** bảng 50 xe đặt cạnh bảng 20 xe, kèm ghi chú warm 40 đủ chưa.
+- **Đọc gì:** `trace(Cov)` chưa chuẩn hoá **và** `trace/‖E[g]‖²`. Cái đầu giảm
+  60% phần lớn chỉ là gradient nhỏ đi — Adam không thấy điều đó.
+- **Cảnh báo lặp lại:** warm 40 ở 50 xe thấy ít bước hơn ở 20 xe.
+
+### Bốn giả định còn lại, không phải số đo
+
+| Giả định | Ảnh hưởng |
+|---|---|
+| Bước/ep của 7 biến thể ở 50 xe | **1.6×** toàn bộ ngân sách — ẩn số chính |
+| `a2c-gae`/`ppo`/`measure_variance` cùng chi phí/bước | PPO 4 epoch backward có thể đội T1/T3 |
+| 2.96× đúng cho mọi loại trainer | Đo trên `rtg-tbaseline` thôi |
+| 423 ms/bước trên máy teammate | Chạy probe Bước 2 của `docs/multi-machine.md` |
 
 ---
 

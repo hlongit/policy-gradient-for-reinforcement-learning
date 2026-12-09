@@ -169,6 +169,24 @@ suất. Nên:
 - Đừng vượt số core vật lý. Vượt thì chậm hơn, không nhanh hơn.
 - Trên laptop đang dùng cho việc khác: **`--workers 3`**.
 
+### Ước thời gian trên máy của bạn
+
+Chi phí đo được **423 ms mỗi `env.step()` ở 50 xe** trên máy gốc. Con số đó phụ
+thuộc CPU, nên muốn biết máy mình nhanh/chậm bao nhiêu thì chạy probe đã có ở
+Bước 2 rồi nhân lên:
+
+```
+thời gian cho N episode ≈ N × (bước/ep) × ms_bước ÷ số_worker_hiệu_dụng
+```
+
+với `bước/ep` thực tế: **~11** cho `vanilla`, **~18** cho `rtg-tbaseline` ở
+lô ngắn. Ví dụ 64 run `t1-seed` (304 ep, ~11 bước) trên 4 worker: 64 × 304 ×
+11 × 0.423 s ÷ 2.96 ≈ **30,000 s ≈ 8.4 h** — phần lớn block.
+
+**Đừng ước bằng `s/episode`** so với số của người khác. Episode dài ngắn khác
+nhau theo biến thể và theo giai đoạn học, nên `s/episode` chỉ so được khi cùng
+biến thể, cùng số worker, cùng độ dài. Dùng `ms mỗi bước`.
+
 ---
 
 ## Bước 5 — Gửi kết quả về

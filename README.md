@@ -194,6 +194,28 @@ all the cheap `vanilla` ones. Verified on `t1-seed` (64 runs): 3 shards give
 `docs/multi-machine.md` is written to be handed to a teammate who does not have
 the repo or the environment yet.
 
+### Cost, measured rather than estimated
+
+All three numbers come from runs in this repo, not from guesses:
+
+| Quantity | Measured | Source |
+|---|---|---|
+| per `env.step()` at 50 vehicles | **423 ms** | `t0-pilot`, 310.8 s / 735 steps, 1 worker |
+| per `env.step()` at 20 vehicles | 155 ms | the logs in `results/logs/` |
+| 4 workers vs serial | **2.96x** | 8 runs, 5,650 steps, 808 s span |
+| 8 workers vs serial | **3.68x** | same batch, 649 s span |
+
+Cost is `steps x 423 ms / speedup`, and per-step cost scales with
+`vehicles_count`, so the 30- and 40-vehicle runs in the difficulty block are
+cheaper per step than the 50-vehicle ones.
+
+`s/episode` is deliberately not the unit: episode length varies by variant
+(measured 11.2 steps/episode for `vanilla` over 304 episodes, 18.4 for
+`rtg-tbaseline` over a 40-episode pilot) and by how far training has got.
+Comparing `s/episode` across runs made with different worker counts produced a
+wrong conclusion once — the correction is recorded in
+`docs/experiment-guide.md`.
+
 Two things worth knowing before writing a manifest:
 
 * `trainer: "auto"` picks the trainer **from the variant**, because a hyperparameter
