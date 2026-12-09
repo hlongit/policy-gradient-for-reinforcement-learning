@@ -371,9 +371,27 @@ python experiments/sweep.py --status                   # sổ trạng thái
 
 | Hỏng | Chặn bằng |
 |---|---|
-| Crash lúc 3h sáng xoá sạch đêm | Mỗi run một subprocess, stdout ra file riêng, kết quả append vào `sweep_log.jsonl` **ngay khi run xong** |
+| Crash lúc 3h sáng xoá sạch đêm | Mỗi run một subprocess, stdout ra file riêng, kết quả append vào `sweep_log.<máy>.jsonl` **ngay khi run xong** |
 | Run đã xong bị làm lại, hoặc log tốt bị ghi đè | Skip khi CSV đủ số dòng; CSV **thiếu** dòng → run đó coi là crash, log cũ được **đổi tên** `*.partial-<stamp>.csv` chứ không xoá, rồi chạy lại vào file sạch. `--overwrite` không bao giờ bật |
-| Không biết sau này đã chạy cái gì | `sweep_log.jsonl` (append-only, sống sót crash), `sweep_status.json` (snapshot đọc được), và mỗi run một **sidecar JSON** cạnh CSV |
+| Không biết sau này đã chạy cái gì | `sweep_log.<máy>.jsonl` (append-only, sống sót crash, **mỗi máy một file**), `sweep_status.json` (snapshot đọc được), và mỗi run một **sidecar JSON** cạnh CSV |
+
+### Chạy trên nhiều máy
+
+```bash
+python experiments/sweep.py --blocks t1-seed --shard 1/3 --machine an --workers 6
+```
+
+`--shard I/N` chia round-robin trên run id đã sắp xếp (không chia khúc liền —
+chia khúc sẽ dồn cả `ppo` cho một máy). `--machine` quyết định tên file log, nên
+hai máy ghi hai file và `git merge` không conflict. Gộp = copy thư mục, vì tên
+CSV đã chứa seed và các run độc lập nhau. Chi tiết cho người nhận việc:
+`docs/multi-machine.md`.
+
+### Số worker — đo được
+
+Cùng 8 run, 5,650 bước: 4 worker → **2.96×**, 8 worker → **3.68×** (hiệu suất
+74% và 46%). 8 nhanh hơn 4 khoảng 1.24×, không phải 2×. Trên 10 core vật lý
+thì `--workers 6` là hợp lý.
 
 ### Sidecar — `src/runmeta.py`
 

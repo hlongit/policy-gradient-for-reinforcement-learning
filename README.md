@@ -170,10 +170,29 @@ and what it does about each:
 ```bash
 python experiments/sweep.py --dry-run             # print commands, run nothing
 python experiments/sweep.py --blocks t0-pilot     # one block
-python experiments/sweep.py --workers 4           # the manifest's default blocks
+python experiments/sweep.py --workers 6           # the manifest's default blocks
 python experiments/sweep.py --status              # what has run so far
+python experiments/sweep.py --blocks t1-seed --shard 1/3 --machine an --workers 6
 python experiments/sweep_report.py --block t1-seed --vehicles 50 --tail 50
 ```
+
+### Splitting a block across machines
+
+`--shard I/N` and `--seeds` select disjoint parts of a block, and the log
+filename already contains the seed, so two machines never write the same CSV.
+`--machine <name>` decides the log filename (`sweep_log.<name>.jsonl`); two
+machines therefore produce two append-only logs instead of two machines
+appending to one file, which git cannot merge sensibly because the correct
+resolution is "keep both halves". `--status` reads every `sweep_log*.jsonl` and
+reports which machines contributed.
+
+Sharding is round-robin over sorted run ids, not a contiguous split: a
+contiguous split would hand one machine all the expensive `ppo` runs and another
+all the cheap `vanilla` ones. Verified on `t1-seed` (64 runs): 3 shards give
+22/21/21 with zero overlap and zero gaps.
+
+`docs/multi-machine.md` is written to be handed to a teammate who does not have
+the repo or the environment yet.
 
 Two things worth knowing before writing a manifest:
 

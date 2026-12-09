@@ -236,6 +236,49 @@ t0-pilot  ──✔ xong──┐
 | Không lẫn | không có `*.partial-*` | không còn file nào |
 | Truy nguyên | sidecar `.json` cạnh CSV | có `git_head`, `vehicles`, `status` |
 | Tái lập | `git_dirty` trong sidecar | `false` nếu manifest đã commit |
+| Máy nào làm | `sweep_status.json` → `machines` | đủ các máy đã tham gia |
+
+---
+
+## Số worker — đo, không đoán
+
+Cùng một lô 8 run `rtg-tbaseline` @ 50 xe, 40 episode, 5,650 bước. Chỉ đổi
+song song:
+
+| worker | span | throughput | speedup | hiệu suất |
+|---|---|---|---|---|
+| 1 (solo) | 311 s / run | 2.36 bước/s | 1.0× | — |
+| 4 | 808 s | 6.99 bước/s | **2.96×** | 74% |
+| 8 | 649 s | 8.71 bước/s | **3.68×** | 46% |
+
+8 worker **nhanh hơn** 4 worker 1.24×, nhưng mỗi worker chỉ còn 62% năng suất.
+Trên máy 10 core / 16 logical: `--workers 6` là điểm hợp lý, `8` khi máy rảnh
+hoàn toàn. Vượt số core vật lý thì chậm hơn.
+
+Đừng dùng `--workers 4` rồi nhân 4 để ước giờ — dùng **3.0×** (đuôi lô) tới
+**3.7×** (lô đầy).
+
+---
+
+## Chia cho nhiều máy
+
+Xem `docs/multi-machine.md` (viết để đưa thẳng cho teammate). Tóm tắt phần kỹ
+thuật nằm trong repo này:
+
+- `--shard I/N` — chia round-robin trên run id đã sắp xếp. Đã kiểm với
+  `t1-seed` (64 run): 3 shard → 22/21/21, **0 trùng 0 sót**; `ppo` rải 2 seed
+  mỗi máy thay vì dồn một máy.
+- `--seeds 0 1 2 3` — chia theo seed, dễ giải thích hơn khi chỉ 2 máy.
+- `--machine <tên>` — quyết định tên file log: `sweep_log.<tên>.jsonl`. Hai máy
+  → hai file → `git merge` không bao giờ conflict trên một log append-only.
+  `--status` đọc **tất cả** các file đó và in `machines :`.
+
+Điều làm việc gộp rẻ: tên CSV đã chứa seed, các run độc lập nhau, và
+skip-if-exists đọc từ file chứ không từ sổ của ai. Nên gộp = copy thư mục.
+
+**Không giao cho máy lẻ:** `t3-hyper` (đọc log `t1-seed`, sẽ ra `DEFERRED`).
+
+---
 
 ## Nếu có run hỏng
 
