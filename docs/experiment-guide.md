@@ -296,6 +296,14 @@ một phiên bản trước đây đánh giá trên chính env đang render và 
 **Không** nên dùng `baseline` (learned critic) trong bất kỳ bảng so sánh nào
 với các biến thể khác: log của nó ngắn hơn một bậc.
 
+Về ba log `baseline` bị cắt: đã kiểm tra và **không có dấu hiệu crash**. Episode
+cuối của cả ba đều chạy đủ (seed 0 dừng ở episode 156, 40 bước, return 29.36;
+seed 1 dừng ở episode 29, 11 bước; seed 2 dừng ở episode 29, 40 bước). Nghĩa là
+tiến trình bị dừng giữa chừng chứ không chết vì lỗi, và đó là lý do không seed
+nào có log 300 episode đầy đủ để so. Ba log này giữ nguyên, không chạy lại:
+chạy lại sẽ cho ra số khác (RNG), và cái đang thiếu là *một biến thể không cần
+đến trong kết luận*, không phải dữ liệu của một phát hiện.
+
 ---
 
 ## 10. Chạy lại, theo đúng thứ tự
@@ -338,8 +346,165 @@ python experiments/slide_figures_v2.py
 nên một lần chạy `--epochs 30` để kiểm tra từng xoá sạch log 300 episode. Phải
 truyền `--overwrite` nếu thật sự muốn thay.
 
-Thời gian thực đo: **~11.5 s/episode**. Ba seed × 300 episode × một biến thể
-tốn khoảng **3 tiếng**; cả tám biến thể trong một buổi tối.
+Thời gian đã đo: **~1.0 s/episode** khi chạy một mình, **~11.5 s/episode** khi
+chạy song song **không pin thread** — con số thứ hai không phải "chậm vì máy
+yếu" mà là các worker giành nhau thread pool của BLAS. Pin `OMP_NUM_THREADS=1`
++ `MKL_NUM_THREADS=1` (sweep làm sẵn) thì N worker tốn khoảng N×, không phải
+N×11.
+
+---
+
+## 10b. Chạy cả ma trận một lần — `sweep.py`
+
+Khi cần nhiều biến thể × nhiều seed × nhiều độ khó, chạy tay từng lệnh có ba
+cách hỏng, và `experiments/sweep.py` sinh ra để chặn cả ba.
+
+```bash
+python experiments/sweep.py --dry-run                  # in lệnh, không chạy gì
+python experiments/sweep.py --blocks t0-pilot          # một block
+python experiments/sweep.py --workers 4                # cả ma trận mặc định
+python experiments/sweep.py --limit 2                  # smoke test 2 run
+python experiments/sweep.py --status                   # sổ trạng thái
+```
+
+### Ba cách hỏng nó chặn
+
+| Hỏng | Chặn bằng |
+|---|---|
+| Crash lúc 3h sáng xoá sạch đêm | Mỗi run một subprocess, stdout ra file riêng, kết quả append vào `sweep_log.jsonl` **ngay khi run xong** |
+| Run đã xong bị làm lại, hoặc log tốt bị ghi đè | Skip khi CSV đủ số dòng; CSV **thiếu** dòng → run đó coi là crash, log cũ được **đổi tên** `*.partial-<stamp>.csv` chứ không xoá, rồi chạy lại vào file sạch. `--overwrite` không bao giờ bật |
+| Không biết sau này đã chạy cái gì | `sweep_log.jsonl` (append-only, sống sót crash), `sweep_status.json` (snapshot đọc được), và mỗi run một **sidecar JSON** cạnh CSV |
+
+### Sidecar — `src/runmeta.py`
+
+Mỗi run ghi `{csv_stem}.json` cạnh CSV, trong khối `finally` nên **crash cũng
+có bản ghi**:
+
+```json
+{
+  "status": "failed",
+  "variant": "ppo", "seed": 96, "vehicles": 20,
+  "epochs": 304, "gamma": 0.99, "lam": 0.95, "ppo_epochs": 0,
+  "row_count": 0, "wall_seconds": 36.5,
+  "traceback": "Traceback (most recent call last): ...  ZeroDivisionError: ...",
+  "environment": {
+    "git_head": "583ca16d0c1b...", "git_dirty": true,
+    "python": "3.12.13", "torch": "2.14.1+cpu", "numpy": "2.5.0",
+    "env": {"KMP_DUPLICATE_LIB_OK": "TRUE", "OMP_NUM_THREADS": "1"}
+  }
+}
+```
+
+Bản ghi của run **thất bại** có giá trị hơn bản ghi của run thành công: nó nói
+run đó là gì và chết vì đâu. `git_dirty` được ghi chứ không bị từ chối — trong
+lúc sweep, manifest thường còn chưa commit, và từ chối sẽ làm bản ghi không
+sinh ra được đúng lúc cần nhất.
+
+### `vehicles` là cột, không phải thư mục
+
+`vehicles_count` đổi **bài toán**, không chỉ đổi tốc độ. 20 xe và 50 xe là hai
+task khác nhau. Nên:
+
+- `train_reinforce.py`/`train_batch.py` nhận `--vehicles`;
+- mọi CSV có cột `vehicles`, mọi log batch có thêm cột `episodes` (số episode
+  **đã lấy mẫu**, không phải số xin: 300 xin ở batch 8 ra 37 update = 296);
+- `src/envs.py` giữ định nghĩa duy nhất (trước đó sáu script mỗi nơi một bản);
+- `stack_runs` **raise** nếu các seed khác `vehicles` — gộp 20 xe với 50 xe rồi
+  lấy trung bình cho ra một số không mô tả cái nào, mà trên hình trông hoàn
+  toàn bình thường.
+
+Hệ quả lên plot: `plot_results.py` và `plot_batch.py` nhận `--logdir`, nên đọc
+thẳng được log của sweep mà không phải copy về `results/logs/`.
+
+### Manifest — `experiments/sweep_manifest.json`
+
+```json
+{
+  "default_blocks": ["t0-pilot"],
+  "blocks": [
+    {"name": "t1-seed", "trainer": "auto",
+     "variants": ["vanilla", "...", "ppo"],
+     "seeds": [0,1,2,3,4,5,6,7], "vehicles": 50, "epochs": 304}
+  ]
+}
+```
+
+- `trainer: "auto"` chọn trainer **theo biến thể** — block trộn `rtg-tbaseline`
+  với `ppo` là chuyện có thật, và ép một trainer cho cả block thì block đó
+  không viết ra được.
+- `vehicles` nhận int hoặc **list** (block độ khó chạy 30/40/50).
+- `hyper_by_family` thay cho một grid chung: `lam` là λ của GAE cho
+  `a2c-gae`/`ppo` và **không có nghĩa gì** với `rtg-tbaseline`, mà trục thứ ba
+  tự nhiên của nó là γ. Grid chung sẽ tạo ra bảng có cột vô nghĩa.
+- `variants_from` để block xếp hạng đọc log của block trước; thiếu log thì
+  block đó **DEFERRED** và in lý do, không lặng lẽ ra 0 run (0 run trông y hệt
+  block chưa hề được viết).
+
+**Phụ thuộc thật:** chỉ `t3-hyper` chờ `t1-seed`. `t2-difficulty` và
+`t4-variance` độc lập → khởi động cùng lúc được. `t0-pilot` phải trước, vì nó
+trả lời 50 xe cần bao nhiêu episode.
+
+### Kết quả `t0-pilot` — 50 xe có còn tín hiệu không
+
+Đã chạy: `rtg-tbaseline`, seed 0, 40 episode, 50 xe.
+
+| | first-10 | last-10 | last-20 |
+|---|---|---|---|
+| return | 12.51 | **18.48** | 15.82 |
+| steps | 16.4 | **24.6** | 21.1 |
+
+- Return **tăng**, không sụp: 18% episode chạm trần 40 bước, return cao nhất
+  31.42 (trần lý thuyết 40 bước là 33.1). Nên **không có floor effect** — 50 xe
+  vẫn còn headroom để các biến thể khác nhau.
+- `corr(return, steps) = 0.996` — giữ nguyên quan hệ đã thấy ở 20 xe. Return
+  không phải một biến mới, nó vẫn là "sống được bao lâu".
+- **Thời gian đo được: 315 s cho 40 episode = 7.9 s/episode** ở 50 xe, một
+  process, không tranh thread. Đây là con số để tính ngân sách compute, không
+  phải để xếp lịch.
+- 40 episode **không đủ** để nói curve đã phẳng. Nó đủ để nói 50 xe không sụp.
+  Số episode cuối cùng (300 hay nhiều hơn) do chính run `t1-seed` trả lời, và
+  `sweep.py` không tự đổi `epochs` hộ.
+
+Lưu ý: log của pilot nằm ở `results/sweep/t0-pilot/v50/base/`, có cột
+`vehicles=50`, nên không thể bị lẫn với log 20 xe trong `results/logs/`.
+
+---
+
+## 10c. Đọc kết quả sweep — `sweep_report.py`
+
+```bash
+python experiments/sweep_report.py --block t1-seed --vehicles 50 --tail 50 \
+    --json results/sweep/t1-seed/report.json
+```
+
+Cho ra mean ± 95% CI theo seed, sd, min/max, **và** bảng so sánh cặp.
+
+### Vì sao so sánh cặp, và vì sao là sign test
+
+Cùng một seed, hai biến thể chia nhau khởi tạo và luồng action (cả hai trainer
+re-seed sau khi dựng mạng đúng vì lý do này). Nên phép so sánh trung thực là
+**theo cặp**: mỗi seed lấy hiệu, rồi hỏi các hiệu có một phía không. Lấy trung
+bình từng biến thể rồi so hai trung bình là ném bỏ cặp đó và thổi phồng nhiễu.
+
+Sign test chứ không t-test vì nó không giả định phân bố, và vì với n seed thì
+độ phân giải đọc được ngay:
+
+| n seed | p hai phía nhỏ nhất có thể |
+|---|---|
+| 4 | 0.125 |
+| 5 | 0.0625 |
+| **8** | **0.0078** |
+
+Nghĩa là với 4 seed, **không kết quả nào** gọi được là có ý nghĩa, dù hiệu ứng
+lớn cỡ nào — script in thẳng dòng đó thay vì in một p-value trông có vẻ nghiêm
+túc.
+
+Bảng còn in `w/l/t` (thắng/hoà/thua) chứ không chỉ `1-3`, vì "1-3" đọc như bốn
+lần thua trong khi thật ra có thể là 1 thắng, 1 hoà, 2 thua.
+
+**Script không in "biến thể tốt nhất".** Nó in hiệu và độ bất định; cái nào
+đáng kể là phán đoán về điều báo cáo đang muốn nói, và một script tự in người
+thắng là đã lặng lẽ làm phán đoán đó.
 
 ---
 
@@ -348,19 +513,24 @@ tốn khoảng **3 tiếng**; cả tám biến thể trong một buổi tối.
 ```
 src/
   variants.py     ← danh sách biến thể, nguồn sự thật duy nhất
+  envs.py         ← env_config(vehicles); vehicles_count là bài toán, không phải tốc độ
   weights.py      ← các hàm w_t, dùng chung bởi training và đo phương sai
   returns.py      ← total_trajectory_return, reward_to_go
   policy.py       ← MLP 25→128→128→5 softmax + Categorical
   critic.py       ← V_φ(s), MLP 25→128→128→1
-  logs.py         ← đọc hai định dạng log thành một shape
+  logs.py         ← đọc hai định dạng log thành một shape; chặn gộp khác độ khó
+  runmeta.py      ← sidecar JSON mỗi run: git, môi trường, traceback
 
 experiments/
   train_reinforce.py  ← một episode / update
   train_batch.py      ← một batch / update (A2C, PPO, đối chứng)
-  run_batch.py        ← chạy nhiều seed × nhiều biến thể
+  run_batch.py        ← chạy nhiều seed × nhiều biến thể (ma trận nhỏ)
+  sweep.py            ← ma trận lớn: skip-if-done, log append-only, sidecar
+  sweep_manifest.json ← khai báo các block của ma trận
+  sweep_report.py     ← mean ± CI, so sánh cặp, sign test
   measure_variance.py ← phương sai gradient trên policy đóng băng
   baseline_quality.py ← chất lượng baseline (fit / eval tách rời)
-  plot_results.py     ← hình theo episode
+  plot_results.py     ← hình theo episode (--logdir đọc được log sweep)
   plot_batch.py       ← hình theo update
   slide_figures_v2.py ← sáu hình cho slide
 

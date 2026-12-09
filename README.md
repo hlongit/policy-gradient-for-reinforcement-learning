@@ -129,15 +129,67 @@ python tests/baseline_bias_check.py --n 120
 
 `highway-v0` ships with `vehicles_count: 50`. On this machine that costs
 ~680 ms per `env.step()`, so a single 15-step episode takes ~10 s and a
-training run long enough to actually learn takes hours. All scripts here set
+training run long enough to actually learn takes hours. Everything reported in
+this README was therefore run at
 
 ```python
-ENV_CONFIG = {"vehicles_count": 20}      # ~155 ms/step, 4.4x faster
+ENV_CONFIG = env_config(20)              # ~155 ms/step, 4.4x faster
 ```
 
-This is a **different, easier task** than the upstream default (less traffic).
+which is a **different, easier task** than the upstream default (less traffic).
 Numbers produced with 20 vehicles are therefore not comparable to any run made
-with 50. Every results table must state which config produced it.
+with 50.
+
+Since the sweep (`experiments/sweep.py`) does run at 50, that warning is now
+enforced rather than trusted:
+
+* `vehicles_count` is a command-line flag (`--vehicles`) on every trainer,
+  defined once in `src/envs.py` — it used to be a literal repeated in six
+  scripts;
+* every CSV carries a `vehicles` column and every run a JSON sidecar
+  (`src/runmeta.py`) recording the git revision, the environment flags and, for
+  a failed run, the traceback;
+* `src/logs.stack_runs` **raises** if the seeds it is given disagree about
+  `vehicles` — pooling a 20-vehicle run with a 50-vehicle one produces a number
+  that describes neither task, and it looks perfectly normal on a plot;
+* `plot_results.py` and `plot_batch.py` take `--logdir`, so the sweep's logs
+  are read in place instead of being copied back into `results/logs/`.
+
+## The run matrix (`experiments/sweep.py`)
+
+`experiments/sweep_manifest.json` declares the blocks; `sweep.py` expands them
+into runs and executes them unattended. The three failure modes it exists for,
+and what it does about each:
+
+| Failure | Handling |
+|---|---|
+| A crash at 03:00 erases the night | one subprocess per run, stdout to its own file, outcome appended to `results/sweep/sweep_log.jsonl` the moment it finishes |
+| A finished run gets redone, or a good log gets overwritten | skip when the CSV has the expected rows; a **short** CSV means a crashed run — it is renamed `*.partial-<stamp>.csv` (never deleted) and retried into a clean path. `--overwrite` is never passed |
+| Nobody can say afterwards what was run | append-only `sweep_log.jsonl` (survives a crash), `sweep_status.json` snapshot, plus a per-run JSON sidecar next to each CSV |
+
+```bash
+python experiments/sweep.py --dry-run             # print commands, run nothing
+python experiments/sweep.py --blocks t0-pilot     # one block
+python experiments/sweep.py --workers 4           # the manifest's default blocks
+python experiments/sweep.py --status              # what has run so far
+python experiments/sweep_report.py --block t1-seed --vehicles 50 --tail 50
+```
+
+Two things worth knowing before writing a manifest:
+
+* `trainer: "auto"` picks the trainer **from the variant**, because a hyperparameter
+  block whose top two turn out to be one one-episode variant and one batch
+  variant is the likely outcome, and one trainer per block could not express it.
+* `hyper_by_family` replaces a single shared grid. `lam` is GAE's λ for
+  `a2c-gae`/`ppo` and means **nothing** to `rtg-tbaseline`, whose natural third
+  axis is γ; a shared grid would produce a table whose column means nothing.
+
+`sweep_report.py` compares variants PAIRED by seed and uses an exact sign test,
+printing the smallest p the seed count could have produced — with 4 seeds that
+is 0.125, so no result could be called significant no matter how large the
+effect, and the script says so instead of printing a p-value that looks
+serious. It deliberately does not name a "best variant": which difference
+matters is a judgement about what the report is arguing.
 
 ## Two bugs worth knowing about (both fixed)
 

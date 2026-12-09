@@ -1,0 +1,108 @@
+{
+  "_readme": [
+    "Run matrix for the robustness study, consumed by experiments/sweep.py.",
+    "Nothing here is executed until `python experiments/sweep.py` is called;",
+    "`--dry-run` prints the resolved command for every run without starting one.",
+    "",
+    "Blocks are independent unless a block names `variants_from`, which makes it",
+    "read the logs of another block at expansion time. Only t3-hyper depends on",
+    "anything: it has to know which two variants actually won t1-seed.",
+    "",
+    "t2-difficulty and t4-variance do NOT depend on t1-seed, so they can be",
+    "started alongside it; the only ordering that matters is t0-pilot first,",
+    "because it answers how many episodes 50 vehicles needs before t1-t3 spend",
+    "a matrix at the wrong episode budget.",
+    "",
+    "Seeds: t1 and t2 use eight (0-7). Eight is the smallest count for which a",
+    "paired sign test can report p < 0.05 at all (smallest attainable p is 2^-8",
+    "= 0.0039 one-sided); at five it is 2^-5 = 0.031 one-sided and the two-sided",
+    "minimum is 0.0625, i.e. no result could be called significant no matter how",
+    "large the effect. t3 and t4 use five and four because a sensitivity grid",
+    "and a variance table are descriptive, not hypothesis tests.",
+    "",
+    "vehicles: 20 is the repo default and the numbers already in results/logs.",
+    "These blocks run at 50 (the upstream benchmark difficulty) and the",
+    "difficulty block runs 30/40/50. Every CSV carries a `vehicles` column and",
+    "every run a JSON sidecar, so a log cannot be confused with a 20-vehicle one."
+  ],
+
+  "default_blocks": ["t0-pilot"],
+
+  "blocks": [
+    {
+      "name": "t0-pilot",
+      "_why": "Measure, do not guess. (a) seconds/episode at 50 vehicles, (b) whether the learning curve still has headroom there or collapses to ~0 for every variant, (c) typical episode length, which decides the episode budget. 300 episodes at a difficulty where every episode dies in 8 steps is 300 episodes spent learning nothing.",
+      "trainer": "reinforce",
+      "variants": ["rtg-tbaseline"],
+      "seeds": [0],
+      "vehicles": 50,
+      "epochs": 40
+    },
+
+    {
+      "name": "t1-seed",
+      "_why": "The headline block: rank all eight variants on the same task, at the benchmark difficulty, with enough seeds that a paired test can say something. Produces mean +/- 95% CI and per-seed pairing.",
+      "trainer": "auto",
+      "variants": [
+        "vanilla",
+        "vanilla-doc",
+        "rtg",
+        "rtg-tbaseline",
+        "baseline",
+        "vanilla-doc-b8",
+        "a2c-gae",
+        "ppo"
+      ],
+      "seeds": [0, 1, 2, 3, 4, 5, 6, 7],
+      "vehicles": 50,
+      "epochs": 304
+    },
+
+    {
+      "name": "t2-difficulty",
+      "_why": "Does the ranking survive a change of task difficulty? Four core variants across three traffic volumes, with the existing 20-vehicle logs as the fourth point. 304 episodes so the batch variants land on a whole number of updates (38).",
+      "trainer": "auto",
+      "variants": ["vanilla-doc", "rtg-tbaseline", "a2c-gae", "ppo"],
+      "seeds": [0, 1, 2, 3],
+      "vehicles": [30, 40, 50],
+      "epochs": 304
+    },
+
+    {
+      "name": "t3-hyper",
+      "_why": "Is the winner a winner, or a lucky hyperparameter? Top two from t1-seed, swept over the knob that actually exists in each family. `lam` is meaningless for rtg-tbaseline (no critic, no GAE) while gamma is meaningful for both, which is why the grid is declared per family rather than shared.",
+      "_caveat": "The two families' C3 rows are NOT the same axis. Do not present this block as a single 4-point sweep; it is two 3-point sweeps plus the shared base.",
+      "trainer": "auto",
+      "variants_from": "t1-seed",
+      "top_n": 2,
+      "rank_logdir": "results/sweep/t1-seed/v50",
+      "rank_seeds": [0, 1, 2],
+      "seeds": [0, 1, 2, 3, 4],
+      "vehicles": 50,
+      "epochs": 304,
+      "hyper_by_family": {
+        "reinforce": [
+          {"gamma": 0.99},
+          {"gamma": 0.95},
+          {"lr": 0.0003}
+        ],
+        "batch": [
+          {"gamma": 0.99, "lam": 0.95},
+          {"lam": 0.9},
+          {"lam": 0.99}
+        ]
+      }
+    },
+
+    {
+      "name": "t4-variance",
+      "_why": "The estimator-variance table at the benchmark difficulty, so it can be quoted next to the 20-vehicle one. Warms on 40 episodes and splits the 500 trajectories into a fit half and a measure half; the baseline must not be fitted on the trajectories it de-noises.",
+      "_caveat": "Warm-up length is a real parameter: at 50 vehicles the baseline is being averaged over episodes that are shorter, so 40 warm episodes see fewer steps per timestep index than 40 did at 20. Read the printed first-10 -> last-10 of the warm loop before trusting the table.",
+      "trainer": "variance",
+      "seeds": [0, 1, 2, 3],
+      "vehicles": 50,
+      "epochs": 40,
+      "n": 500
+    }
+  ]
+}

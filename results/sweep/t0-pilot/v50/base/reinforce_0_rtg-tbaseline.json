@@ -1,0 +1,29 @@
+{
+  "status": "ok",
+  "variant": "rtg-tbaseline",
+  "seed": 0,
+  "epochs": 40,
+  "vehicles": 50,
+  "gamma": 0.99,
+  "lr": 0.001,
+  "critic_lr": 0.01,
+  "unit": "episode",
+  "row_count": 40,
+  "wall_seconds": 310.8,
+  "note": "sweep/t0-pilot/base",
+  "traceback": "",
+  "environment": {
+    "git_head": "583ca16d0c1b548de48562a4f7139e8b3bee010d",
+    "git_dirty": true,
+    "python": "3.12.13",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "env": {
+      "KMP_DUPLICATE_LIB_OK": "TRUE",
+      "OMP_NUM_THREADS": "1",
+      "MKL_NUM_THREADS": "1",
+      "PYTHONHASHSEED": "0"
+    },
+    "torch": "2.14.1+cpu",
+    "numpy": "2.5.0"
+  }
+}
