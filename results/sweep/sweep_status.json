@@ -1,11 +1,17 @@
 {
-  "generated_at": "2026-12-09T10:56:38+00:00",
+  "generated_at": "2026-12-09T14:47:24+00:00",
   "git": {
-    "head": "583ca16d0c1b548de48562a4f7139e8b3bee010d",
+    "head": "a3fb3daa17af3049a98655c4633447678968e3c6",
     "dirty": true
   },
+  "machines": [
+    "station"
+  ],
+  "logs": [
+    "sweep_log.station.jsonl"
+  ],
   "counts": {
-    "ok": 1
+    "ok": 3
   },
   "runs": [
     {
@@ -43,7 +49,84 @@
       "returncode": 0,
       "stdout_file": "<repo>\\results\\sweep\\t0-pilot\\v50\\base\\stdout_0_rtg-tbaseline.txt",
       "rows": 40,
-      "status": "ok"
+      "status": "ok",
+      "machine": "station"
+    },
+    {
+      "run_id": "t1-seed|vanilla|0|base|v50",
+      "block": "t1-seed",
+      "trainer": "reinforce",
+      "variant": "vanilla",
+      "seed": 0,
+      "vehicles": 50,
+      "epochs": 304,
+      "cfg": "base",
+      "hyper": {},
+      "outdir": "<repo>\\results\\sweep\\t1-seed\\v50\\base",
+      "expected_rows": 304,
+      "command": [
+        "C:\\ProgramData\\miniconda3\\envs\\ml_env\\python.exe",
+        "<repo>\\experiments\\train_reinforce.py",
+        "--mode",
+        "vanilla",
+        "--seed",
+        "0",
+        "--epochs",
+        "304",
+        "--vehicles",
+        "50",
+        "--outdir",
+        "<repo>\\results\\sweep\\t1-seed\\v50\\base",
+        "--note",
+        "sweep/t1-seed/base"
+      ],
+      "set_aside": "",
+      "started_at": "2026-12-09T11:29:47+00:00",
+      "wall_seconds": 2362.4,
+      "finished_at": "2026-12-09T12:09:09+00:00",
+      "returncode": 0,
+      "stdout_file": "<repo>\\results\\sweep\\t1-seed\\v50\\base\\stdout_0_vanilla.txt",
+      "rows": 304,
+      "status": "ok",
+      "machine": "station"
+    },
+    {
+      "run_id": "t1-seed|vanilla|1|base|v50",
+      "block": "t1-seed",
+      "trainer": "reinforce",
+      "variant": "vanilla",
+      "seed": 1,
+      "vehicles": 50,
+      "epochs": 304,
+      "cfg": "base",
+      "hyper": {},
+      "outdir": "<repo>\\results\\sweep\\t1-seed\\v50\\base",
+      "expected_rows": 304,
+      "command": [
+        "C:\\ProgramData\\miniconda3\\envs\\ml_env\\python.exe",
+        "<repo>\\experiments\\train_reinforce.py",
+        "--mode",
+        "vanilla",
+        "--seed",
+        "1",
+        "--epochs",
+        "304",
+        "--vehicles",
+        "50",
+        "--outdir",
+        "<repo>\\results\\sweep\\t1-seed\\v50\\base",
+        "--note",
+        "sweep/t1-seed/base"
+      ],
+      "set_aside": "",
+      "started_at": "2026-12-09T11:29:47+00:00",
+      "wall_seconds": 2360.3,
+      "finished_at": "2026-12-09T12:09:07+00:00",
+      "returncode": 0,
+      "stdout_file": "<repo>\\results\\sweep\\t1-seed\\v50\\base\\stdout_1_vanilla.txt",
+      "rows": 304,
+      "status": "ok",
+      "machine": "station"
     }
   ]
 }
