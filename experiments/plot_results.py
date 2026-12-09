@@ -62,13 +62,19 @@ MODES_TO_PLOT = MODES
 # reader has to be explicit about which unit its x axis is in.
 from src.logs import discover_seeds, load_run, stack_runs  # noqa: E402
 
+#: Where the logs come from. Module-level because `stack_runs` and
+#: `discover_seeds` both take it as a parameter while the plot functions do not;
+#: `--logdir` sets it once here. A sweep writes to results/sweep/<block>/..., so
+#: without this the runner would have to copy its logs back into results/logs.
+LOG_DIR_TO_READ = LOG_DIR
+
 
 def seeds_for(unit: str) -> list[int]:
     """Seeds that have a log of the requested unit for any plotted variant."""
     out = set()
     for mode in MODES_TO_PLOT:
-        for s in discover_seeds([mode]):
-            if load_run(s, mode).unit == unit:
+        for s in discover_seeds([mode], LOG_DIR_TO_READ):
+            if load_run(s, mode, LOG_DIR_TO_READ).unit == unit:
                 out.add(s)
     return sorted(out)
 
@@ -90,7 +96,8 @@ def plot_learning_curves(seeds: list[int], outdir: Path) -> Path | None:
 
     plotted = False
     for mode in MODES_TO_PLOT:
-        eps, mat = stack_runs(seeds, mode, "ret", unit="episode")
+        eps, mat = stack_runs(seeds, mode, "ret", unit="episode",
+                              log_dir=LOG_DIR_TO_READ)
         if eps is None:
             continue
         mean = mat.mean(axis=0)
@@ -151,7 +158,8 @@ def plot_variance_comparison(seeds: list[int], outdir: Path) -> Path | None:
     within_means: dict[str, float] = {}
 
     for mode in MODES_TO_PLOT:
-        eps, mat = stack_runs(seeds, mode, "ret", unit="episode")
+        eps, mat = stack_runs(seeds, mode, "ret", unit="episode",
+                              log_dir=LOG_DIR_TO_READ)
         if eps is None:
             continue
         any_data = True
@@ -212,7 +220,8 @@ def plot_gradient_norms(seeds: list[int], outdir: Path) -> Path | None:
 
     plotted = False
     for mode in MODES_TO_PLOT:
-        eps, mat = stack_runs(seeds, mode, "grad_norm", unit="episode")
+        eps, mat = stack_runs(seeds, mode, "grad_norm", unit="episode",
+                          log_dir=LOG_DIR_TO_READ)
         if eps is None:
             continue
         mean = mat.mean(axis=0)
@@ -241,14 +250,29 @@ def plot_gradient_norms(seeds: list[int], outdir: Path) -> Path | None:
     return out
 
 
+def rel(p: Path) -> str:
+    """Path for printing. `relative_to` raises when --outdir is outside the
+    repo, which a sweep does routinely; that must not kill the plot after the
+    figure was already saved."""
+    try:
+        return str(p.relative_to(ROOT))
+    except ValueError:
+        return str(p)
+
+
 def main() -> int:
-    global MODES_TO_PLOT
+    global MODES_TO_PLOT, LOG_DIR_TO_READ
     ap = argparse.ArgumentParser()
     ap.add_argument("--outdir", default=str(ROOT / "results" / "figures"))
+    ap.add_argument("--logdir", default=str(LOG_DIR),
+                    help="where the run logs are; a sweep writes them under "
+                         "results/sweep/<block>/v<vehicles>/")
     ap.add_argument("--seeds", type=int, nargs="+", default=None)
     ap.add_argument("--modes", nargs="+", default=None, choices=MODES,
                     help="variants to draw; defaults to those with logs")
     args = ap.parse_args()
+
+    LOG_DIR_TO_READ = Path(args.logdir)
 
     if args.modes:
         MODES_TO_PLOT = tuple(args.modes)
@@ -258,23 +282,25 @@ def main() -> int:
         # leave the reader wondering whether the run failed or was skipped.
         MODES_TO_PLOT = tuple(
             m for m in MODES
-            if any(LOG_DIR.glob(f"reinforce_*_{m}.csv"))
-            or any(LOG_DIR.glob(f"batch_*_{m}.csv"))
+            if any(LOG_DIR_TO_READ.glob(f"reinforce_*_{m}.csv"))
+            or any(LOG_DIR_TO_READ.glob(f"batch_*_{m}.csv"))
         ) or MODES
 
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
 
-    seeds = args.seeds or discover_seeds(MODES_TO_PLOT)
+    seeds = args.seeds or discover_seeds(MODES_TO_PLOT, LOG_DIR_TO_READ)
     if not seeds:
-        print(f"no CSVs in {LOG_DIR} — run experiments/run_batch.py first")
+        print(f"no CSVs in {LOG_DIR_TO_READ} — run experiments/run_batch.py "
+              f"or point --logdir at a sweep block")
         return 1
 
     # These three figures are per-EPISODE. Batch variants are logged per update
     # and are plotted by experiments/plot_batch.py, which puts them on their
     # own axis with their own units.
     episode_modes = tuple(
-        m for m in MODES_TO_PLOT if load_run(seeds[0], m).unit == "episode"
+        m for m in MODES_TO_PLOT
+        if load_run(seeds[0], m, LOG_DIR_TO_READ).unit == "episode"
     )
     skipped = [m for m in MODES_TO_PLOT if m not in episode_modes]
     if skipped:
@@ -284,7 +310,7 @@ def main() -> int:
         return 1
 
     print(f"seeds found: {seeds}")
-    print(f"logs       : {LOG_DIR}")
+    print(f"logs       : {rel(LOG_DIR_TO_READ)}")
     print(f"variants   : {episode_modes}")
 
     # Narrow to the per-episode variants before the plot functions run, so a
@@ -301,7 +327,7 @@ def main() -> int:
             print(f"  skip {title} — no data")
         else:
             made.append(out)
-            print(f"  wrote {out.relative_to(ROOT)}  "
+            print(f"  wrote {rel(out)}  "
                   f"({out.stat().st_size/1024:.0f} KB)")
 
     return 0 if made else 1

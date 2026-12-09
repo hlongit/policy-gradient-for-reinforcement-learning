@@ -27,6 +27,14 @@ results/figures/
 *.pth
 checkpoints/
 
+# Scratch runs made while developing the sweep runner (deliberately broken
+# manifests, 3-episode sanity blocks, archived logs from before a purge). They
+# are not data, and they would sit in results/sweep/ next to the real blocks
+# where `sweep.py --status` and `sweep_report.py` would read them as runs.
+# The real sweep output in results/sweep/ is NOT ignored here; whether it gets
+# committed is a decision for whoever owns the report.
+results/smoke/
+
 # OS / editor
 .DS_Store
 Thumbs.db

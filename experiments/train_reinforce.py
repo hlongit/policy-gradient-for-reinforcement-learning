@@ -20,9 +20,14 @@ Run with:
     python experiments/train_reinforce.py --mode rtg --seed 0 --epochs 30
 
 Outputs:
-    results/logs/reinforce_{seed}_{mode}.csv
+    {outdir}/reinforce_{seed}_{mode}.csv      (outdir defaults to results/logs)
         columns: episode, total_return, steps, loss, grad_norm, critic_loss,
                  mode
+
+`--outdir` exists so a difficulty or hyperparameter sweep can keep its logs
+apart. Without it every new run would land in `results/logs/` and overwrite the
+300-episode logs the report already cites — a 50-vehicle run and a 20-vehicle
+run would share a filename while measuring two different tasks.
 
 `grad_norm` is the L2 norm of the policy gradient before the optimiser step
 (task 41). It is logged for every variant so the plots can show how the
@@ -36,6 +41,7 @@ existing columns keep their names and order, so `plot_results.py`,
 import argparse
 import csv
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -46,12 +52,15 @@ import torch
 from torch.optim import Adam
 
 from src.critic import ValueNetwork, critic_loss
+from src.envs import DEFAULT_VEHICLES, env_config
 from src.policy import PolicyNetwork
 from src.returns import reward_to_go
+from src.runmeta import write_sidecar
 from src.variants import TRAIN_MODES, get as get_variant
 from src.weights import TimeBaseline, compute_weights
 
-LOG_DIR = Path("results/logs")
+ROOT = Path(__file__).resolve().parents[1]
+LOG_DIR = ROOT / "results" / "logs"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 
 SEED = 0
@@ -63,25 +72,20 @@ CRITIC_LR = 1e-2        # the critic regresses onto a bounded target; it can
 
 MODES = TRAIN_MODES
 
-# ---------------------------------------------------------------------------
-# Environment configuration — read this before comparing to another run.
-#
-# highway-v0 ships with `vehicles_count: 50`. On the machine used for these
-# experiments that costs ~680 ms per env.step() (measured), so one 15-step
-# episode takes ~10 s and a REINFORCE run of a few thousand episodes takes
-# hours. REINFORCE needs thousands of episodes to move: with 40 updates the
-# policy flatlines (measured: first-10 mean 13.13 -> last-10 mean 13.05).
-#
-# `vehicles_count: 20` measures ~155 ms/step here — 4.4x faster, which is what
-# makes a real training run fit in the time budget. It is a *different, easier*
-# task (less traffic), so numbers from it are NOT comparable to logs produced
-# with 50 vehicles. Every results table must state which config produced it.
-# ---------------------------------------------------------------------------
-ENV_CONFIG = {"vehicles_count": 20}
+# Environment configuration used to live here as a literal. It now lives in
+# src/envs.py so that the six scripts that needed it share one definition;
+# read the comment there before comparing two logs, because `vehicles_count`
+# changes the TASK, not just the speed.
+ENV_CONFIG = env_config()
 
 
+# `vehicles` is in the header because a log that does not say which task it
+# came from cannot be compared to anything. A 20-vehicle and a 50-vehicle run
+# are two different tasks that differ by 4.4x in wall-clock and by a lot in
+# difficulty; without this column the only thing distinguishing them is which
+# directory somebody happened to leave them in.
 CSV_HEADER = ["episode", "total_return", "steps", "loss", "grad_norm",
-              "critic_loss", "mode"]
+              "critic_loss", "mode", "vehicles"]
 
 
 def collect_trajectory(env, model, seed: int):
@@ -132,7 +136,9 @@ def grad_norm(module: torch.nn.Module) -> float:
 
 
 def train_one_mode(mode: str, seed: int, epochs: int, gamma: float, lr: float,
-                   critic_lr: float = CRITIC_LR):
+                   critic_lr: float = CRITIC_LR,
+                   vehicles: int = DEFAULT_VEHICLES,
+                   outdir: Path | str | None = None):
     """Train one REINFORCE variant and return per-episode returns."""
     spec = get_variant(mode)          # raises ValueError listing valid modes
 
@@ -146,7 +152,7 @@ def train_one_mode(mode: str, seed: int, epochs: int, gamma: float, lr: float,
 
     torch.manual_seed(seed)
 
-    env = gym.make("highway-v0", config=ENV_CONFIG)
+    env = gym.make("highway-v0", config=env_config(vehicles))
     # No render_mode: training never reads a frame. Verified bit-identical:
     # with render_mode="rgb_array" and without it, episode 0 gives the same
     # return (15.715115222733763), the same step count and the same gradient
@@ -180,7 +186,9 @@ def train_one_mode(mode: str, seed: int, epochs: int, gamma: float, lr: float,
 
     returns_log: list[float] = []
 
-    csv_path = LOG_DIR / f"reinforce_{seed}_{mode}.csv"
+    log_dir = Path(outdir) if outdir else LOG_DIR
+    log_dir.mkdir(parents=True, exist_ok=True)
+    csv_path = log_dir / f"reinforce_{seed}_{mode}.csv"
     with open(csv_path, "w", newline="") as f:
         csv.writer(f).writerow(CSV_HEADER)
 
@@ -240,7 +248,7 @@ def train_one_mode(mode: str, seed: int, epochs: int, gamma: float, lr: float,
                 epoch, episode_return, len(rewards),
                 round(float(loss.item()), 6), round(g_norm, 6),
                 round(c_loss_value, 6) if spec.uses_critic else "",
-                mode,
+                mode, vehicles,
             ])
 
         if (epoch + 1) % 5 == 0 or epoch == 0:
@@ -263,15 +271,26 @@ def main():
     parser.add_argument("--gamma", type=float, default=GAMMA)
     parser.add_argument("--lr", type=float, default=LR)
     parser.add_argument("--critic-lr", type=float, default=CRITIC_LR)
+    parser.add_argument("--vehicles", type=int, default=DEFAULT_VEHICLES,
+                        help="traffic volume; upstream ships 50, this repo "
+                             "defaults to 20 for speed. Different task, so "
+                             "logs are not comparable across values.")
+    parser.add_argument("--outdir", default=None,
+                        help="where to write the log; defaults to results/logs")
+    parser.add_argument("--note", default="",
+                        help="free text stored in the sidecar, e.g. why this "
+                             "run exists")
     parser.add_argument("--overwrite", action="store_true",
                         help="replace an existing log for this (seed, mode)")
     args = parser.parse_args()
+
+    log_dir = Path(args.outdir) if args.outdir else LOG_DIR
+    csv_path = log_dir / f"reinforce_{args.seed}_{args.mode}.csv"
 
     # The log is opened with mode "w", so a run of a different length silently
     # destroys the previous one. That is how a 300-episode baseline can be
     # lost to a quick `--epochs 30` sanity run. Refuse by default; the batch
     # runner passes --overwrite because it does its own skip/resume logic.
-    csv_path = LOG_DIR / f"reinforce_{args.seed}_{args.mode}.csv"
     if csv_path.exists() and not args.overwrite:
         with open(csv_path, encoding="utf-8") as f:
             n_rows = max(0, sum(1 for _ in f) - 1)
@@ -284,10 +303,43 @@ def main():
         )
 
     print(f"Training REINFORCE ({args.mode}) seed={args.seed} "
-          f"epochs={args.epochs} gamma={args.gamma} lr={args.lr}")
-    train_one_mode(args.mode, args.seed, args.epochs, args.gamma, args.lr,
-                   args.critic_lr)
-    print(f"Done. CSV log: {csv_path}")
+          f"epochs={args.epochs} gamma={args.gamma} lr={args.lr} "
+          f"vehicles={args.vehicles}")
+
+    # ---------------------------------------------------------------- record
+    # Written in a finally block so a crash still leaves the sidecar. A run that
+    # died at 03:00 with a half-written CSV and no record of what it was is the
+    # single least useful artifact a sweep can produce.
+    t0 = time.time()
+    status, traceback_text = "failed", ""
+    try:
+        train_one_mode(args.mode, args.seed, args.epochs, args.gamma, args.lr,
+                       args.critic_lr, vehicles=args.vehicles,
+                       outdir=log_dir)
+        status = "ok"
+        print(f"Done. CSV log: {csv_path}")
+    except BaseException as exc:                       # noqa: BLE001
+        import traceback as _tb
+        traceback_text = _tb.format_exc()
+        print(f"FAILED: {type(exc).__name__}: {exc}")
+        raise
+    finally:
+        write_sidecar(csv_path, {
+            "status": status,
+            "variant": args.mode,
+            "seed": args.seed,
+            "epochs": args.epochs,
+            "vehicles": args.vehicles,
+            "gamma": args.gamma,
+            "lr": args.lr,
+            "critic_lr": args.critic_lr,
+            "unit": "episode",
+            "row_count": (sum(1 for _ in open(csv_path, encoding="utf-8")) - 1
+                          if csv_path.exists() else 0),
+            "wall_seconds": round(time.time() - t0, 1),
+            "note": args.note,
+            "traceback": traceback_text,
+        })
 
 
 if __name__ == "__main__":

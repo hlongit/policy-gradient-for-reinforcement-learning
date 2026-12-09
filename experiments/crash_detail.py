@@ -21,9 +21,10 @@ import highway_env  # noqa: F401
 import numpy as np
 import torch
 
+from src.envs import env_config  # noqa: E402
 from src.policy import PolicyNetwork
 
-ENV_CONFIG = {"vehicles_count": 20}
+ENV_CONFIG = env_config()   # one definition, src/envs.py
 EPOCHS = 300
 
 

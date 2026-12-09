@@ -24,11 +24,12 @@ import torch
 import gymnasium as gym
 import highway_env  # noqa: F401
 
+from src.envs import env_config  # noqa: E402
 from src.policy import PolicyNetwork
 from src.returns import reward_to_go, total_trajectory_return
 
 GAMMA = 0.99
-ENV_CONFIG = {"vehicles_count": 20}
+ENV_CONFIG = env_config()   # one definition, src/envs.py
 
 
 def rollout(policy, env, seed):

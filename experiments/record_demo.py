@@ -50,6 +50,7 @@ import numpy as np
 import torch
 from torch.optim import Adam
 
+from src.envs import env_config  # noqa: E402
 from src.policy import PolicyNetwork
 from src.returns import reward_to_go
 
@@ -58,13 +59,14 @@ OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 FPS = 8
 
-# Must match experiments/train_reinforce.py ENV_CONFIG — see the comment there.
+# Must match the run whose policy is being recorded — see src/envs.py. A clip
+# taken at a different traffic volume than the training run would show a
+# different task than the numbers beside it describe.
 # `screen_width`/`screen_height` are render-only: they do not affect dynamics,
 # only the size of the frames written to the GIF. The 150x600 default is too
 # small to read when projected.
-ENV_CONFIG = {"vehicles_count": 20}
-RENDER_CONFIG = {"vehicles_count": 20,
-                 "screen_width": 1200, "screen_height": 300}
+ENV_CONFIG = env_config()
+RENDER_CONFIG = {**env_config(), "screen_width": 1200, "screen_height": 300}
 
 
 

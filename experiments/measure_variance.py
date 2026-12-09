@@ -71,10 +71,17 @@ OUT.mkdir(parents=True, exist_ok=True)
 
 GAMMA = 0.99
 
-# Must match experiments/train_reinforce.py ENV_CONFIG: the frozen policy is
-# meant to be the kind of policy training produces. See the long comment there
-# for why this is 20 and not the upstream default of 50 (speed).
-ENV_CONFIG = {"vehicles_count": 20}
+# `env_config` lives in src/envs.py so this measurement cannot run on a
+# different difficulty than the trainer that produced the frozen policy. See
+# the comment there: `vehicles_count` changes the TASK, not just the speed, so
+# a variance table measured at 20 does not describe a policy trained at 50.
+from src.envs import DEFAULT_VEHICLES, env_config  # noqa: E402
+
+ENV_CONFIG = env_config()
+
+#: Set from `--vehicles` in main(); module-level so the two rollout helpers can
+#: read it without threading a parameter through every call.
+VEHICLES = DEFAULT_VEHICLES
 
 
 
@@ -86,7 +93,7 @@ def train_policy(epochs: int, seed: int = 0) -> PolicyNetwork:
     uninformative. A trained policy makes the score function peaked, which is
     the regime the variance reduction is supposed to help in.
     """
-    env = gym.make("highway-v0", config=ENV_CONFIG)
+    env = gym.make("highway-v0", config=env_config(VEHICLES))
     policy = PolicyNetwork(obs_dim=25, n_actions=5)
     opt = Adam(policy.parameters(), lr=1e-3)
     torch.manual_seed(seed)
@@ -124,7 +131,7 @@ def collect(policy, n: int, seed0: int = 5000):
     the *action sampling* is wrapped in no_grad — the log_prob used later for
     the gradient is recomputed with `retain_graph` available.
     """
-    env = gym.make("highway-v0", config=ENV_CONFIG)
+    env = gym.make("highway-v0", config=env_config(VEHICLES))
     batch = []
     for i in range(n):
         obs, _ = env.reset(seed=seed0 + i)
@@ -219,9 +226,22 @@ def main() -> int:
     ap.add_argument("--n", type=int, default=200, help="trajectories to sample")
     ap.add_argument("--epochs", type=int, default=40, help="episodes to train first")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--vehicles", type=int, default=DEFAULT_VEHICLES,
+                    help="traffic volume; MUST match the run the policy came "
+                         "from, or the variance table describes a different task")
+    ap.add_argument("--outdir", default=None,
+                    help="where to write JSON + figure; defaults to "
+                         "results/figures")
     args = ap.parse_args()
 
-    print(f"1. training a policy for {args.epochs} episodes (to freeze)...")
+    global VEHICLES, OUT
+    VEHICLES = args.vehicles
+    if args.outdir:
+        OUT = Path(args.outdir)
+        OUT.mkdir(parents=True, exist_ok=True)
+
+    print(f"1. training a policy for {args.epochs} episodes (to freeze; "
+          f"vehicles={args.vehicles})...")
     policy = train_policy(args.epochs, args.seed)
 
     print(f"\n2. collecting {args.n} trajectories from the frozen policy...")
@@ -414,19 +434,31 @@ def main() -> int:
     ax2.legend(frameon=False, fontsize=8)
 
     fig.suptitle("Gradient-estimator variance on highway-v0  "
-                 "(policy frozen after training; baselines fitted on a held-out "
-                 "split, measured on the rest)", fontsize=9.5)
+                 f"({args.vehicles} vehicles; policy frozen after training; "
+                 "baselines fitted on a held-out split, measured on the rest)",
+                 fontsize=9.5)
     fig.tight_layout()
     out = OUT / "variance_comparison.png"
     fig.savefig(out, bbox_inches="tight")
     plt.close(fig)
-    print(f"\nwrote {out.relative_to(ROOT)}")
+
+    # `relative_to` raises when --outdir points outside the repo, which is a
+    # normal thing to do (a sweep writes to a scratch directory). Print a path
+    # either way instead of dying after the figure has already been saved.
+    def show(p: Path) -> str:
+        try:
+            return str(p.relative_to(ROOT))
+        except ValueError:
+            return str(p)
+
+    print(f"\nwrote {show(out)}")
 
     (OUT / "variance_stats.json").write_text(
         json.dumps({"n_trajectories": args.n, "epochs": args.epochs,
-                    "gamma": GAMMA, "variants": stats}, indent=2),
+                    "gamma": GAMMA, "vehicles": args.vehicles,
+                    "variants": stats}, indent=2),
         encoding="utf-8")
-    print(f"wrote {(OUT / 'variance_stats.json').relative_to(ROOT)}")
+    print(f"wrote {show(OUT / 'variance_stats.json')}")
     return 0
 
 

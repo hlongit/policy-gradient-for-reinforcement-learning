@@ -39,9 +39,16 @@ from src.variants import COLOURS, LABELS, VARIANTS  # noqa: E402
 
 BATCH_MODES = ("vanilla-doc-b8", "a2c-gae", "ppo")
 
+#: Where the logs come from. Module-level because `load()` is called from the
+#: plot functions, which do not take a directory; `--logdir` sets it once. A
+#: sweep writes to results/sweep/<block>/v<vehicles>/, and copying those back
+#: into results/logs to be able to plot them would defeat the point of keeping
+#: the two difficulties apart.
+LOG_DIR_TO_READ = LOG_DIR
+
 
 def load(seed: int, mode: str) -> dict[str, np.ndarray]:
-    path = LOG_DIR / f"batch_{seed}_{mode}.csv"
+    path = LOG_DIR_TO_READ / f"batch_{seed}_{mode}.csv"
     if not path.exists():
         return {}
     cols: dict[str, list[float]] = {}
@@ -140,7 +147,7 @@ def plot_ppo_diagnostics(seeds, outdir: Path):
     bug — the ratio never leaves 1 and the algorithm is REINFORCE in disguise.
     This panel makes that visible instead of leaving it to be discovered later.
     """
-    if not any(LOG_DIR.glob("batch_*_ppo.csv")):
+    if not any(LOG_DIR_TO_READ.glob("batch_*_ppo.csv")):
         return None
 
     fig, ax = plt.subplots(figsize=(9.2, 4.2), dpi=150)
@@ -173,27 +180,41 @@ def plot_ppo_diagnostics(seeds, outdir: Path):
     return out
 
 
+def rel(p: Path) -> str:
+    """Path for printing; see the note in plot_results.rel."""
+    try:
+        return str(p.relative_to(ROOT))
+    except ValueError:
+        return str(p)
+
+
 def main() -> int:
+    global LOG_DIR_TO_READ
     ap = argparse.ArgumentParser()
     ap.add_argument("--outdir", default=str(ROOT / "results" / "figures"))
+    ap.add_argument("--logdir", default=str(LOG_DIR),
+                    help="where the batch logs are; a sweep writes them under "
+                         "results/sweep/<block>/v<vehicles>/")
     ap.add_argument("--seeds", type=int, nargs="+", default=None)
     ap.add_argument("--modes", nargs="+", default=None, choices=BATCH_MODES)
     args = ap.parse_args()
 
+    LOG_DIR_TO_READ = Path(args.logdir)
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
 
     modes = args.modes or [m for m in BATCH_MODES
-                           if any(LOG_DIR.glob(f"batch_*_{m}.csv"))]
+                           if any(LOG_DIR_TO_READ.glob(f"batch_*_{m}.csv"))]
     if not modes:
-        print(f"no batch logs in {LOG_DIR} — run experiments/train_batch.py")
+        print(f"no batch logs in {rel(LOG_DIR_TO_READ)} — run "
+              f"experiments/train_batch.py or point --logdir at a sweep block")
         return 1
 
     if args.seeds:
         seeds = args.seeds
     else:
         seeds = sorted({int(p.stem.split("_")[1])
-                        for p in LOG_DIR.glob("batch_*.csv")
+                        for p in LOG_DIR_TO_READ.glob("batch_*.csv")
                         if p.stem.split("_")[1].isdigit()})
 
     print(f"seeds    : {seeds}")
@@ -205,7 +226,7 @@ def main() -> int:
         print("  skip batch_learning_curves.png — no data")
     else:
         made.append(out)
-        print(f"  wrote {out.relative_to(ROOT)}  "
+        print(f"  wrote {rel(out)}  "
               f"({out.stat().st_size / 1024:.0f} KB)")
 
     out = plot_ppo_diagnostics(seeds, outdir)
@@ -213,7 +234,7 @@ def main() -> int:
         print("  skip batch_ppo_diagnostics.png — no PPO log")
     else:
         made.append(out)
-        print(f"  wrote {out.relative_to(ROOT)}  "
+        print(f"  wrote {rel(out)}  "
               f"({out.stat().st_size / 1024:.0f} KB)")
 
     return 0 if made else 1

@@ -49,6 +49,7 @@ from __future__ import annotations
 import argparse
 import csv
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,8 +61,10 @@ import torch
 from torch.optim import Adam
 
 from src.critic import ValueNetwork, critic_loss
+from src.envs import DEFAULT_VEHICLES, env_config  # noqa: E402
 from src.policy import PolicyNetwork
 from src.returns import reward_to_go
+from src.runmeta import write_sidecar
 from src.variants import get as get_variant
 from src.weights import weights_vanilla_doc
 
@@ -73,12 +76,16 @@ LR = 1e-3
 CRITIC_LR = 1e-2
 BATCH = 8
 
-# Must match experiments/train_reinforce.py ENV_CONFIG. See the long comment
-# there for why this is 20 vehicles and not the upstream default of 50.
-ENV_CONFIG = {"vehicles_count": 20}
+# `env_config` lives in src/envs.py so that no trainer can drift to a different
+# difficulty by editing its own copy of the dict. See the comment there for why
+# the default is 20 vehicles and not the upstream 50.
+ENV_CONFIG = env_config()
 
+# `vehicles` records which task a log came from. A 50-vehicle run and a
+# 20-vehicle run are two different tasks; without this column the only thing
+# telling them apart is the directory somebody chose.
 CSV_HEADER = ["update", "mean_return", "mean_steps", "loss", "grad_norm",
-              "critic_loss", "clip_frac", "mode"]
+              "critic_loss", "clip_frac", "mode", "vehicles", "episodes"]
 
 BATCH_MODES = ("vanilla-doc-b8", "a2c-gae", "ppo")
 
@@ -273,7 +280,9 @@ def grad_norm(module) -> float:
 
 # --------------------------------------------------------------- training
 def train(mode: str, seed: int, episodes: int, gamma: float, lr: float,
-          critic_lr: float, lam: float, ppo_epochs: int, batch: int):
+          critic_lr: float, lam: float, ppo_epochs: int, batch: int,
+          vehicles: int = DEFAULT_VEHICLES,
+          outdir: Path | str | None = None):
     spec = get_variant(mode)
     if mode not in BATCH_MODES:
         raise SystemExit(
@@ -284,7 +293,8 @@ def train(mode: str, seed: int, episodes: int, gamma: float, lr: float,
     batch = max(batch, spec.min_batch)
     torch.manual_seed(seed)
 
-    envs = [gym.make("highway-v0", config=ENV_CONFIG) for _ in range(batch)]
+    cfg = env_config(vehicles)
+    envs = [gym.make("highway-v0", config=cfg) for _ in range(batch)]
     model = PolicyNetwork(obs_dim=25, n_actions=5)
     opt = Adam(model.parameters(), lr=lr)
 
@@ -300,12 +310,15 @@ def train(mode: str, seed: int, episodes: int, gamma: float, lr: float,
     torch.manual_seed(seed)
 
     n_updates = max(1, episodes // batch)
-    csv_path = LOG_DIR / f"batch_{seed}_{mode}.csv"
+    log_dir = Path(outdir) if outdir else LOG_DIR
+    log_dir.mkdir(parents=True, exist_ok=True)
+    csv_path = log_dir / f"batch_{seed}_{mode}.csv"
     with open(csv_path, "w", newline="") as f:
         csv.writer(f).writerow(CSV_HEADER)
 
     print(f"Training {mode} seed={seed} updates={n_updates} batch={batch} "
-          f"({n_updates * batch} episodes) gamma={gamma} lam={lam}")
+          f"({n_updates * batch} episodes) gamma={gamma} lam={lam} "
+          f"vehicles={vehicles}")
 
     for upd in range(n_updates):
         eps = collect_episodes(envs, model, seed + upd * batch)
@@ -368,7 +381,7 @@ def train(mode: str, seed: int, episodes: int, gamma: float, lr: float,
                 round(loss_value, 6), round(g_norm, 6),
                 round(c_loss_value, 6) if spec.uses_critic else "",
                 round(clip_frac, 4) if mode == "ppo" else "",
-                mode,
+                mode, vehicles, (upd + 1) * batch,
             ])
 
         if (upd + 1) % 5 == 0 or upd == 0:
@@ -381,6 +394,9 @@ def train(mode: str, seed: int, episodes: int, gamma: float, lr: float,
 
     for env in envs:
         env.close()
+    # `episodes` in the CSV counts what has actually been SAMPLED, not what was
+    # asked for. A request of 300 episodes at batch 8 yields 37 updates = 296
+    # episodes, and a reader comparing budgets between variants needs the 296.
     return csv_path
 
 
@@ -397,10 +413,20 @@ def main() -> int:
     ap.add_argument("--lr", type=float, default=LR)
     ap.add_argument("--critic-lr", type=float, default=CRITIC_LR)
     ap.add_argument("--ppo-epochs", type=int, default=4)
+    ap.add_argument("--vehicles", type=int, default=DEFAULT_VEHICLES,
+                    help="traffic volume; upstream ships 50, this repo "
+                         "defaults to 20 for speed. Different task, so logs "
+                         "are not comparable across values.")
+    ap.add_argument("--outdir", default=None,
+                    help="where to write the log; defaults to results/logs")
+    ap.add_argument("--note", default="",
+                    help="free text stored in the sidecar, e.g. why this run "
+                         "exists")
     ap.add_argument("--overwrite", action="store_true")
     args = ap.parse_args()
 
-    csv_path = LOG_DIR / f"batch_{args.seed}_{args.mode}.csv"
+    log_dir = Path(args.outdir) if args.outdir else LOG_DIR
+    csv_path = log_dir / f"batch_{args.seed}_{args.mode}.csv"
     if csv_path.exists() and not args.overwrite:
         with open(csv_path, encoding="utf-8") as f:
             n = max(0, sum(1 for _ in f) - 1)
@@ -409,9 +435,39 @@ def main() -> int:
             f"replace it, or pick another seed."
         )
 
-    train(args.mode, args.seed, args.episodes, args.gamma, args.lr,
-          args.critic_lr, args.lam, args.ppo_epochs, args.batch)
-    print(f"Done. CSV log: {csv_path}")
+    t0 = time.time()
+    status, traceback_text = "failed", ""
+    try:
+        train(args.mode, args.seed, args.episodes, args.gamma, args.lr,
+              args.critic_lr, args.lam, args.ppo_epochs, args.batch,
+              vehicles=args.vehicles, outdir=log_dir)
+        status = "ok"
+        print(f"Done. CSV log: {csv_path}")
+    except BaseException as exc:                       # noqa: BLE001
+        import traceback as _tb
+        traceback_text = _tb.format_exc()
+        print(f"FAILED: {type(exc).__name__}: {exc}")
+        raise
+    finally:
+        write_sidecar(csv_path, {
+            "status": status,
+            "variant": args.mode,
+            "seed": args.seed,
+            "episodes_requested": args.episodes,
+            "vehicles": args.vehicles,
+            "batch": args.batch,
+            "gamma": args.gamma,
+            "lam": args.lam,
+            "lr": args.lr,
+            "critic_lr": args.critic_lr,
+            "ppo_epochs": args.ppo_epochs,
+            "unit": "update",
+            "row_count": (sum(1 for _ in open(csv_path, encoding="utf-8")) - 1
+                          if csv_path.exists() else 0),
+            "wall_seconds": round(time.time() - t0, 1),
+            "note": args.note,
+            "traceback": traceback_text,
+        })
     return 0
 
 
