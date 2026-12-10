@@ -53,7 +53,7 @@ def flat_grad(model) -> torch.Tensor:
 def rollout():
     """One episode with a fixed policy, recording what the trainer consumes."""
     torch.manual_seed(SEED)
-    model = PolicyNetwork(25, 5)
+    model = PolicyNetwork(obs_dim=25, n_actions=5)
     torch.manual_seed(SEED + 1)
     env = gym.make("highway-v0", config=env_config(20))
     obs_list, actions, log_probs, rewards = train_reinforce.collect_trajectory(
@@ -88,7 +88,7 @@ def trainer_grad(mode: str, model, obs_list, actions, rewards):
         tb = TimeBaseline()
         w = g_t - tb.value(g_t)
     elif mode == "baseline":
-        critic = ValueNetwork(25)
+        critic = ValueNetwork(obs_dim=25)
         torch.manual_seed(SEED + 7)
         for p in critic.parameters():
             p.data.normal_(0, 0.1)

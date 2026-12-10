@@ -46,7 +46,7 @@ def rollout_detail(policy, env, seed, deterministic):
 
 def main():
     torch.manual_seed(0)
-    policy = PolicyNetwork(25, 5)
+    policy = PolicyNetwork(obs_dim=25, n_actions=5)
     # train quickly using the same loop as record_demo
     sys.path.insert(0, str(ROOT / "experiments"))
     import importlib.util

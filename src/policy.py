@@ -37,6 +37,20 @@ class PolicyNetwork(nn.Module):
         n_actions: int = 5,
     ) -> None:
         super().__init__()
+        # Callers keep writing `PolicyNetwork(25, 5)`, meaning "25 inputs, 5
+        # actions" — but the second positional parameter is hidden_dim, so that
+        # silently builds a 5-wide network (190 parameters instead of 20,485).
+        # Nothing errors, training runs, and the results are simply different.
+        # Refuse the ambiguous call instead of guessing: a 5-wide policy is not
+        # a configuration this repo ever wants.
+        if n_actions == 5 and hidden_dim < 8:
+            raise ValueError(
+                f"PolicyNetwork(obs_dim={obs_dim}, hidden_dim={hidden_dim}, "
+                f"n_actions={n_actions}) — a {hidden_dim}-wide hidden layer is "
+                f"almost certainly the positional call 'PolicyNetwork(25, 5)' "
+                f"with 5 landing in hidden_dim. Use "
+                f"PolicyNetwork(obs_dim=25, n_actions=5)."
+            )
         self.obs_dim = obs_dim
         self.n_actions = n_actions
         self.net = nn.Sequential(

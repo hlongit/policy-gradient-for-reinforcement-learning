@@ -53,8 +53,8 @@ BATCH = 8
 def fresh_pair(seed: int):
     """Same policy and critic initialisation for every comparison."""
     torch.manual_seed(seed)
-    model = PolicyNetwork(25, 5)
-    critic = ValueNetwork(25)
+    model = PolicyNetwork(obs_dim=25, n_actions=5)
+    critic = ValueNetwork(obs_dim=25)
     torch.manual_seed(seed)          # reset so the critic init does not shift it
     return model, critic
 

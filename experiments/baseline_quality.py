@@ -64,7 +64,7 @@ def flat_grad(policy, obs_t, acts, weights):
 def main():
     n_fit, n_eval = 250, 250
     torch.manual_seed(0)
-    policy = PolicyNetwork(25, 5)
+    policy = PolicyNetwork(obs_dim=25, n_actions=5)
     env = gym.make("highway-v0", config=ENV_CONFIG)
 
     print("collecting %d trajectories..." % (n_fit + n_eval))
