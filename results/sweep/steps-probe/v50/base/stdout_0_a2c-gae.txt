@@ -1,0 +1,4 @@
+Training a2c-gae seed=0 updates=8 batch=8 (64 episodes) gamma=0.99 lam=0.95 vehicles=50
+[a2c-gae seed=0] update   0  return  14.16  steps  19.1  loss  -0.0016  |g|  0.1464  critic  48.7864
+[a2c-gae seed=0] update   4  return  13.89  steps  17.8  loss  -0.0158  |g|  0.2055  critic  27.5809
+Done. CSV log: <repo>\results\sweep\steps-probe\v50\base\batch_0_a2c-gae.csv

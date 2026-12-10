@@ -1,0 +1,15 @@
+Training REINFORCE (rtg) seed=0 epochs=64 gamma=0.99 lr=0.001 vehicles=50
+[rtg seed=0] epoch   0  return  15.72  steps 20  loss  11.9873  |g|  4.1220
+[rtg seed=0] epoch   4  return   3.71  steps  5  loss   2.9426  |g|  1.2172
+[rtg seed=0] epoch   9  return   8.95  steps 13  loss   7.3479  |g|  2.2496
+[rtg seed=0] epoch  14  return  15.62  steps 21  loss  11.3725  |g|  5.2446
+[rtg seed=0] epoch  19  return   8.04  steps  9  loss   6.8036  |g|  4.2293
+[rtg seed=0] epoch  24  return   9.88  steps 13  loss   7.8890  |g|  3.7903
+[rtg seed=0] epoch  29  return  30.15  steps 40  loss  21.5421  |g|  6.3613
+[rtg seed=0] epoch  34  return   2.66  steps  4  loss   2.2563  |g|  1.2525
+[rtg seed=0] epoch  39  return   6.16  steps  9  loss   5.0778  |g|  2.9594
+[rtg seed=0] epoch  44  return   7.48  steps  9  loss   5.5002  |g|  3.9347
+[rtg seed=0] epoch  49  return   2.60  steps  4  loss   2.1370  |g|  1.1237
+[rtg seed=0] epoch  54  return   3.07  steps  5  loss   2.6042  |g|  1.1580
+[rtg seed=0] epoch  59  return  14.84  steps 17  loss  11.2621  |g|  4.7723
+Done. CSV log: <repo>\results\sweep\steps-probe\v50\base\reinforce_0_rtg.csv

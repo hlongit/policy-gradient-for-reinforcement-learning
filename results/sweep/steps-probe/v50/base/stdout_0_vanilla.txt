@@ -1,0 +1,15 @@
+Training REINFORCE (vanilla) seed=0 epochs=64 gamma=0.99 lr=0.001 vehicles=50
+[vanilla seed=0] epoch   0  return  15.72  steps 20  loss  23.2972  |g|  5.7274
+[vanilla seed=0] epoch   4  return  14.68  steps 20  loss  21.6552  |g|  5.0993
+[vanilla seed=0] epoch   9  return  19.81  steps 26  loss  28.1429  |g|  7.8325
+[vanilla seed=0] epoch  14  return  28.61  steps 39  loss  37.7256  |g|  6.8077
+[vanilla seed=0] epoch  19  return  11.79  steps 14  loss  17.8781  |g|  4.1839
+[vanilla seed=0] epoch  24  return  10.75  steps 13  loss  15.8257  |g|  3.9899
+[vanilla seed=0] epoch  29  return   8.50  steps 11  loss  13.2088  |g|  4.3674
+[vanilla seed=0] epoch  34  return   7.84  steps  9  loss  11.9664  |g|  6.8264
+[vanilla seed=0] epoch  39  return   8.62  steps 10  loss  12.8758  |g|  4.5183
+[vanilla seed=0] epoch  44  return   2.99  steps  4  loss   4.7009  |g|  2.3541
+[vanilla seed=0] epoch  49  return  22.45  steps 30  loss  31.3603  |g|  6.7468
+[vanilla seed=0] epoch  54  return  10.15  steps 12  loss  15.3275  |g|  5.7491
+[vanilla seed=0] epoch  59  return  31.28  steps 40  loss  41.6108  |g|  6.5367
+Done. CSV log: <repo>\results\sweep\steps-probe\v50\base\reinforce_0_vanilla.csv

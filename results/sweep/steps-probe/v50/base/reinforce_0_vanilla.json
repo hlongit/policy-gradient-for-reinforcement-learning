@@ -1,0 +1,31 @@
+{
+  "status": "ok",
+  "variant": "vanilla",
+  "seed": 0,
+  "epochs": 64,
+  "vehicles": 50,
+  "gamma": 0.99,
+  "lr": 0.001,
+  "critic_lr": 0.01,
+  "unit": "episode",
+  "resumed": false,
+  "resumable": false,
+  "row_count": 64,
+  "wall_seconds": 582.1,
+  "note": "sweep/steps-probe/base",
+  "traceback": "",
+  "environment": {
+    "git_head": "934327ee88cf2b92a253efa86fb8d09921a41e94",
+    "git_dirty": true,
+    "python": "3.12.13",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "env": {
+      "KMP_DUPLICATE_LIB_OK": "TRUE",
+      "OMP_NUM_THREADS": "1",
+      "MKL_NUM_THREADS": "1",
+      "PYTHONHASHSEED": "0"
+    },
+    "torch": "2.14.1+cpu",
+    "numpy": "2.5.0"
+  }
+}

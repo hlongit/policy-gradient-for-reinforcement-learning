@@ -1,0 +1,15 @@
+Training REINFORCE (baseline) seed=0 epochs=64 gamma=0.99 lr=0.001 vehicles=50
+[baseline seed=0] epoch   0  return  15.72  steps 20  loss  11.7890  |g|  4.0847  critic 71.4308
+[baseline seed=0] epoch   4  return   3.71  steps  5  loss  -3.1052  |g|  1.5555  critic  5.1048
+[baseline seed=0] epoch   9  return  22.18  steps 28  loss  11.2783  |g|  1.3639  critic 82.3131
+[baseline seed=0] epoch  14  return  11.64  steps 16  loss   0.5496  |g|  2.5422  critic 12.6941
+[baseline seed=0] epoch  19  return  31.03  steps 40  loss  16.3744  |g|  3.1956  critic 154.8330
+[baseline seed=0] epoch  24  return  15.91  steps 23  loss   4.3630  |g|  5.1888  critic 29.9849
+[baseline seed=0] epoch  29  return  29.18  steps 40  loss   8.4549  |g|  4.1892  critic 74.5310
+[baseline seed=0] epoch  34  return  29.13  steps 40  loss   5.8526  |g|  4.7632  critic 72.3816
+[baseline seed=0] epoch  39  return  30.13  steps 40  loss   6.0332  |g|  4.1291  critic 82.9543
+[baseline seed=0] epoch  44  return  13.18  steps 19  loss  -8.8926  |g|  2.8006  critic 50.2043
+[baseline seed=0] epoch  49  return  27.85  steps 40  loss   1.5898  |g|  2.6743  critic 53.8360
+[baseline seed=0] epoch  54  return  29.29  steps 40  loss   1.8640  |g|  1.1236  critic 59.4891
+[baseline seed=0] epoch  59  return  29.49  steps 40  loss  -0.4546  |g|  4.0811  critic 62.9050
+Done. CSV log: <repo>\results\sweep\steps-probe\v50\base\reinforce_0_baseline.csv

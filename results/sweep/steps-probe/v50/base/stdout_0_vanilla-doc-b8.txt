@@ -1,0 +1,4 @@
+Training vanilla-doc-b8 seed=0 updates=8 batch=8 (64 episodes) gamma=0.99 lam=0.95 vehicles=50
+[vanilla-doc-b8 seed=0] update   0  return  14.16  steps  19.1  loss   9.7621  |g|  1.0783
+[vanilla-doc-b8 seed=0] update   4  return  11.66  steps  15.2  loss   8.5173  |g|  1.2416
+Done. CSV log: <repo>\results\sweep\steps-probe\v50\base\batch_0_vanilla-doc-b8.csv
