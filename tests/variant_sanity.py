@@ -206,8 +206,11 @@ def main() -> int:
         for f in failures:
             print("  -", f)
         return 1
-    print("PASS — all four estimators are unbiased, and the variance ordering "
-          "is the one the report claims.")
+
+    print("PASS — expectations match g* for vanilla/vanilla-doc, and the "
+          "variance ordering is the one the report claims.")
+    print("      rtg matches only in DIRECTION at gamma<1; see "
+          "estimator_math_audit.py for the measured scaling.")
     return 0
 
 
