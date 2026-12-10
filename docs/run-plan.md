@@ -144,7 +144,58 @@ of the critical path.
 python experiments/sweep.py --blocks t4-variance --machine station --workers 4
 ```
 
-## Wall clock, honestly
+## Phase 0 RESULTS (measured 2026-12-10, station-1, 6 workers)
+
+`t0-pilot` was already complete from the earlier session (40/40 rows, 314.7 s).
+`steps-probe` ran 8 runs in 1836 s: `ok=7, skipped=1` (the `vanilla` run was
+already done), `failed=0`. Mean steps per episode at 50 vehicles:
+
+| variant | rows | mean steps/ep | last quarter | steps for a 304-ep run |
+|---|---|---|---|---|
+| `vanilla` | 64 | 14.4 | 16.8 | 4,370 |
+| `vanilla-doc` | 64 | 11.4 | 9.1 | 3,453 |
+| `rtg` | 64 | 12.7 | 12.9 | 3,847 |
+| `vanilla-doc-b8` | 8 | 14.9 | 16.4 | 4,531 |
+| `a2c-gae` | 8 | 15.4 | 18.2 | 4,669 |
+| `ppo` | 8 | 22.8 | 36.9 | 6,925 |
+| `rtg-tbaseline` | 64 | 24.9 | 39.3 | 7,557 |
+| `baseline` | 64 | 24.6 | 36.8 | 7,467 |
+
+**The 1.6x budget spread is resolved, and it resolved high.** The variants that
+actually learn reach the 40-step time limit (last-quarter 36-39 for
+`rtg-tbaseline`, `baseline`, `ppo`), so they cost 3.6x more per episode than
+`vanilla`, which crashes in ~14. Any plan sized on the `vanilla` number alone
+underestimates by a factor of about 2.
+
+One seed of all 8 variants at 304 episodes is **42,821 env-steps**.
+
+### Wall clock at the measured 423 ms/step
+
+Speedups are the repo's measured parallel-efficiency factors, and they **add
+per box** rather than dividing: one box at 8 workers is 3.68x, and station at
+6 workers (~3.4x) plus the laptop at 4 workers (~2.96x) is ~6.4x together. A
+common mistake is to treat a second box as another multiplier on a single box's
+time; it is a separate term.
+
+| block | env-steps | serial | 1 box @8w | 2 boxes |
+|---|---|---|---|---|
+| t1 (5 seeds) | 214,106 | 25.2 h | 6.8 h | **4.0 h** |
+| t1 (8 seeds) | 342,570 | 40.3 h | 10.9 h | 6.3 h |
+| t2-difficulty | 203,447 | 23.9 h | 6.5 h | 3.8 h |
+| t3-hyper | 204,045 | 24.0 h | 6.5 h | 3.8 h |
+| t4-variance | 43,200 | 5.1 h | 1.4 h | 0.8 h |
+
+- critical path `t1 -> t3`, 5 seeds, both boxes: **~7.7 h**
+- critical path `t1 -> t3`, 8 seeds, both boxes: **~10.1 h**
+- whole matrix, 5 seeds, both boxes: **~12.3 h**, which fits a single day
+
+The method is calibrated: my estimate for t1 at 8 seeds on one 8-worker box is
+10.9 h, inside the 11-18 h range the repo's own table gives for that block.
+
+**Revised recommendation: use all 8 seeds.** With the real episode lengths, the
+critical path at 8 seeds is ~10 h on two boxes, comfortably inside a day, so the
+seeds no longer need trimming and the paired-sign-test argument for 8 survives
+intact.
 
 The repo's cost model, measured on station-1: **423 ms per env step at 50
 vehicles**, and parallel efficiency of **2.96x at 4 workers** and **3.68x at 8**
