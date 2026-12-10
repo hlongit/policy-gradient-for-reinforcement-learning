@@ -1,5 +1,12 @@
 # Run plan: two machines, one day
 
+> **THIS DOCUMENT HAS A SUPERSEDED SECTION.** The plan from "Order of work" down
+> to "The repo's cost model" was written before `steps-probe` was measured and
+> specifies **5 seeds**. It is kept only as the record of what was planned and
+> why it changed. **Execute the section "The plan, revised" instead**, which uses
+> 8 seeds, the projected episode lengths, and the WMI launch that actually
+> survives an SSH disconnect.
+
 Written after the environment was verified, not before. Every number below is
 either measured on the box it is quoted for, or marked as an estimate.
 
@@ -45,6 +52,9 @@ resumes from `.ckpt`, but a machine that sleeps for hours is not participating.
   count, not the exit code, is what the analysis reads.
 
 ## Order of work
+
+> **SUPERSEDED: this whole block is the pre-probe plan (5 seeds). See "The plan,
+> revised" below before running anything.**
 
 The dependency graph decides this, not preference:
 
@@ -197,10 +207,158 @@ critical path at 8 seeds is ~10 h on two boxes, comfortably inside a day, so the
 seeds no longer need trimming and the paired-sign-test argument for 8 survives
 intact.
 
-The repo's cost model, measured on station-1: **423 ms per env step at 50
+## REVISION after Phase 0 (2026-12-10): what changed and why
+
+The plan above was written before `steps-probe` existed. Four things changed
+once it was measured, and two of them change the commands.
+
+### 1. Seed count: 5 -> 8. The recommendation reverses.
+
+The original plan trimmed `t1` to 5 seeds to fit the day. With measured episode
+lengths that trim is unnecessary: `t1` at 8 seeds is 6.3-8.5 h on the two boxes,
+not the 11-18 h the pre-probe table assumed. Keeping 8 also keeps the paired
+sign test able to reach p<0.05, which is the only honest justification for the
+seed count in the first place. **The 5-seed top-up logic is deleted.**
+
+### 2. Episode length resolved HIGH, so every block costs more than the probe implies.
+
+The probe measures only the first 64 episodes. The variants that learn are still
+climbing at episode 64 and drift toward the 40-step limit, so a 304-episode run
+costs more per episode than the probe average. Projecting the final quarter
+forward, instead of multiplying the probe mean by 304:
+
+| variant | probe mean | tail | 304-run estimate |
+|---|---|---|---|
+| `rtg-tbaseline` | 24.9 | 39.3 | 36.3 |
+| `baseline` | 24.6 | 36.8 | 34.2 |
+| `ppo` | 22.8 | 36.9 | 33.9 |
+| `a2c-gae` | 15.4 | 18.2 | 17.6 |
+| `vanilla` | 14.4 | 16.8 | 16.3 |
+| `vanilla-doc-b8` | 14.9 | 16.4 | 16.1 |
+| `rtg` | 12.7 | 12.9 | 12.8 |
+| `vanilla-doc` | 11.4 | 9.1 | 9.5 |
+
+Plan against the projected column and treat ~25% as the residual uncertainty,
+not as a fresh wide range: the driver is now measured, and what remains is how
+far the drift continues between episode 64 and 304.
+
+### 3. The two boxes are NOT equal, so equal shards are not optimal.
+
+Same 32 runs each looks balanced by count and is balanced by work (25.2 h each),
+but the laptop does that work with 8 physical cores against the desktop's 10, at
+a measured 2.96x speedup versus ~3.32x. Equal halves leave the laptop the
+straggler by about an hour. An integer-shard search over N=2,3,4,5 found `N=2`
+(one shard each) already optimal for both blocks, and the alternates worse:
+
+| block | shard options tried | best | station | laptop | wall |
+|---|---|---|---|---|---|
+| `t1-seed` | N=2,3,4,5 | **N=2** | 32 runs, 25.2 h | 32 runs, 25.2 h | 8.5 h |
+| `t2-difficulty` | N=2,3,4,5 | **N=2** | 24 runs, 16.7 h | 24 runs, 16.7 h | 5.6 h |
+
+The load-bearing point is not the shard number, it is that **the wall clock is
+set by the slower box**, not by total work divided by total speed. Two boxes are
+~6.3x together, but only ~5.9x effective when the halves are equal and the laptop
+binds.
+
+### 4. The laptop is a single point of failure, and it is a laptop.
+
+It can leave, sleep on battery, or close its lid. If it drops for more than a few
+minutes, station alone re-runs what is missing at ~8.5 h for `t1`, so the day
+survives. No data is lost beyond one checkpoint interval (10 episodes, ~2.5 min).
+
+### Revised budget, whole matrix
+
+| block | runs | serial work | both boxes | note |
+|---|---|---|---|---|
+| `t1-seed` | 64 (8 seeds) | 50.5 h | 8.5 h | the slow half sets it |
+| `t2-difficulty` | 48 | 33.4 h | 5.6 h | independent of t1 |
+| `t3-hyper` | 30 | ~37 h | ~6 h | blocked on t1's merge |
+| `t4-variance` | 4 | ~5 h | ~0.8 h | independent |
+| **total** | **146** | **~126 h** | **~20.5 h** | critical path `t1 -> t3` |
+
+Critical path is `t1` (8.5 h, both boxes) then merge then `t3` (~6 h) =
+**~14.5 h**, with `t2`/`t4` fitting around it. That is a day with slack for one
+box dropping out. It is NOT the ~12.3 h my first post-probe estimate said: that
+one used the probe mean rather than the projected tail, and assumed the two boxes
+were interchangeable.
+
+## The plan, revised (use this, not the version above)
+
+### Phase 0 - DONE
+
+`t0-pilot` 40/40 rows (314.7 s, earlier session); `steps-probe` 8 runs, 1836 s,
+`ok=7 skipped=1 failed=0`. Committed as `be864c8`.
+
+### Phase 1 - `t1-seed`, 8 seeds, both boxes
+
+**station-1** (6 workers):
+
+```
+python experiments/sweep.py --blocks t1-seed --seeds 0 1 2 3 4 5 6 7 \
+    --shard 1/2 --machine station --workers 6
+```
+
+**laptop** (4 workers, plugged in, lid open):
+
+```
+python experiments/sweep.py --blocks t1-seed --seeds 0 1 2 3 4 5 6 7 \
+    --shard 2/2 --machine laptop --workers 4
+```
+
+Launch on station through WMI, not `Start-Process` (see the trap below).
+Expectation: whichever half lands on the laptop sets the wall, ~8.5 h.
+
+### Phase 2 - `t2-difficulty` on station as soon as its `t1` half finishes
+
+Station finishes its `t1` half before the laptop (same work, faster box), so it
+starts `t2` rather than idling. Keep `--shard 1/2`; give the laptop `2/2` when it
+catches up. Do not run both halves on station and leave the laptop idle.
+
+```
+python experiments/sweep.py --blocks t2-difficulty --shard 1/2 --machine station --workers 6
+```
+
+### Phase 3 - merge, then `t3-hyper` on station
+
+Merging is copying directories. The laptop's files must be in station's tree
+before `t3` ranks anything:
+
+```powershell
+Copy-Item <laptop>\results\sweep\t1-seed\v50\base\* `
+          E:\...\results\sweep\t1-seed\v50\base\ -Force
+python experiments\sweep.py --status     # ok-count 64, machines must list both
+```
+
+Then, and only then:
+
+```
+python experiments/sweep.py --blocks t3-hyper --machine station --workers 6
+```
+
+`t3-hyper` is 30 runs, ~6 h on one box. It ranks the top two from the merged
+`t1` logs; run it early and it either prints `DEFERRED` or ranks whoever finished
+first, which is the worst failure because it looks like a result.
+
+### Phase 4 - `t4-variance` in any gap
+
+4 runs, ~0.8 h, touches no other block. Run it during the merge window or while
+the laptop catches up.
+
+```
+python experiments/sweep.py --blocks t4-variance --machine station --workers 4
+```
+
+### Unchanged from the original plan
+
+The shard scheme (`--shard I/N` round-robin over sorted run ids on both boxes,
+never mixed with shard-by-seed), the same commit on both boxes, `--machine` per
+box, never `--overwrite`, one sweep per box, and `t3` never leaving station
+before the merge. Those rules are what keep the comparison valid.
+
+## The repo's cost model, measured on station-1
+
+**423 ms per env step at 50
 vehicles**, and parallel efficiency of **2.96x at 4 workers** and **3.68x at 8**
-(heavily sublinear, so adding a second box is worth more than adding workers to
-the first).
 
 From the sweep plan's own table, single box at 8 workers:
 
@@ -240,24 +398,44 @@ should run before the matrix, not after.
    both slow down; the harness has no lock.
 6. **`t3` never leaves station**, and never runs before the merge.
 
-## Launching detached
+## Launching detached (corrected: Start-Process does not survive the session)
 
-A sweep has to outlive the SSH session that started it. On Windows, `start /b`
-loses console output (a healthy run and a dead one look identical), so use
-`Start-Process` with explicit redirection:
+**This replaces the `Start-Process` recipe earlier in this file, which does not
+work on Windows over SSH.** Windows OpenSSH places the session in a job object,
+and every child process is killed when that connection closes. The symptom is
+brutal to debug: the launcher exits cleanly, the log and err files are created at
+0 bytes, no python process exists, and nothing is recorded as failed. It was
+verified by launching, disconnecting, then finding zero `python` processes and an
+empty log.
+
+The fix is to spawn the process from the WMI service, outside the session's job
+object, through a `.cmd` launcher so nothing needs quoting:
+
+```cmd
+:: C:\Users\<user>\run_t1_station.cmd
+@echo off
+set KMP_DUPLICATE_LIB_OK=TRUE
+set PYTHONIOENCODING=utf-8
+set PYTHONUTF8=1
+cd /d "<repo>"
+"C:\ProgramData\miniconda3\envs\ml_env\python.exe" experiments\sweep.py ^
+  --blocks t1-seed --seeds 0 1 2 3 4 5 6 7 --shard 1/2 ^
+  --machine station --workers 6 > "C:\Users\<user>\pg-t1.log" 2>&1
+echo DONE_EXIT_%ERRORLEVEL% >> "C:\Users\<user>\pg-t1.log"
+```
 
 ```powershell
-$py = 'C:\ProgramData\miniconda3\envs\ml_env\python.exe'
-$env:KMP_DUPLICATE_LIB_OK = 'TRUE'
-$env:PYTHONIOENCODING     = 'utf-8'
-$env:PYTHONUTF8           = '1'
-Start-Process -FilePath $py `
-  -ArgumentList 'experiments\sweep.py','--blocks','t1-seed','--seeds','0','1','2','3','4','--shard','1/2','--machine','station','--workers','6' `
-  -WorkingDirectory '<repo>' `
-  -RedirectStandardOutput "$env:TEMP\pg-t1-station.log" `
-  -RedirectStandardError  "$env:TEMP\pg-t1-station.err" `
-  -WindowStyle Hidden -PassThru
+Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+  CommandLine      = 'cmd.exe /c "C:\Users\<user>\run_t1_station.cmd"'
+  CurrentDirectory = 'C:\Users\<user>'
+}
 ```
+
+`ReturnValue=0` means the spawn succeeded; the PID it returns is the `cmd.exe`
+wrapper. Verify survival by reconnecting and counting `python` processes, not by
+trusting the spawn result. The same shape works for resuming after a reboot:
+rerun the identical `.cmd` and completed runs are skipped, interrupted ones
+continue from their checkpoint.
 
 Progress is then read either from the log file or, better, from the source of
 truth: `sweep.py --status` counts rows written to disk.
