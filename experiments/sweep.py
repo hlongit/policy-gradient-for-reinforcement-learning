@@ -113,6 +113,17 @@ BATCH_MODES = ("vanilla-doc-b8", "a2c-gae", "ppo")
 ERR_RE = re.compile(r"(Traceback \(most recent call last\)|\b\w*Error\b)")
 
 
+def num_arg(value) -> str:
+    """Format a CLI numeric argument.
+
+    `f"{v:g}"` is the right format for a float hyperparameter but raises
+    `ValueError` on an int, which would kill the run at command-construction
+    time, before a trainer ever starts and before a stdout file exists. Every
+    value the manifest can carry must survive here.
+    """
+    return f"{value:g}" if isinstance(value, float) else str(value)
+
+
 # ------------------------------------------------------------------ manifest
 @dataclass
 class RunSpec:
@@ -168,7 +179,7 @@ class RunSpec:
                    "--outdir", str(self.outdir), "--note", note]
             for k in ("gamma", "lr", "critic_lr"):
                 if k in self.hyper:
-                    cmd += [f"--{k.replace('_', '-')}", f"{self.hyper[k]:g}"]
+                    cmd += [f"--{k.replace('_', '-')}", num_arg(self.hyper[k])]
             if resume:
                 cmd.append("--resume")
             return cmd
@@ -180,7 +191,7 @@ class RunSpec:
                    "--outdir", str(self.outdir), "--note", note]
             for k in ("gamma", "lam", "lr", "critic_lr", "ppo_epochs", "batch"):
                 if k in self.hyper:
-                    cmd += [f"--{k.replace('_', '-')}", f"{self.hyper[k]:g}"]
+                    cmd += [f"--{k.replace('_', '-')}", num_arg(self.hyper[k])]
             if resume:
                 cmd.append("--resume")
             return cmd
@@ -194,16 +205,81 @@ class RunSpec:
     def checkpoint_path(self) -> Path:
         return self.csv_path.with_suffix(".ckpt")
 
+    def config_expected(self) -> dict:
+        """The values a checkpoint must agree with before it is resumable.
+
+        Only the keys that actually reach the trainer command line, plus the
+        three that identify the run itself. Anything else (a default the
+        manifest does not set) is left to the trainer's own `config_matches`,
+        which sees the fully resolved arguments.
+        """
+        expected = {"variant": self.variant, "seed": self.seed,
+                    "vehicles": self.vehicles}
+        # The two trainers name the episode budget differently in the
+        # checkpoint: train_reinforce stores "epochs" (one episode per update),
+        # train_batch stores "episodes" (batch per update). Using the wrong key
+        # here would not fail loudly, it would make every batch run
+        # non-resumable, because a missing key now counts as a mismatch.
+        expected["episodes" if self.trainer == "batch" else "epochs"] = self.epochs
+        for k in ("gamma", "lam", "lr", "critic_lr", "ppo_epochs", "batch"):
+            if k in self.hyper:
+                expected[k] = self.hyper[k]
+        if self.trainer == "batch":
+            # train() raises a too-small batch to the variant's minimum, so the
+            # checkpoint records the effective value, not the requested one.
+            expected["batch"] = max(self.hyper.get("batch", 8),
+                                    get_variant(self.variant).min_batch)
+        return expected
+
+    def checkpoint_mismatch(self) -> str:
+        """Why the on-disk checkpoint cannot continue this run ('' = it can).
+
+        Checking here matters more than it looks. Without it the sweep passes
+        `--resume` for a checkpoint that belongs to some other configuration,
+        the trainer exits non-zero with "checkpoint does not belong to this
+        run", and the sweep records `failed`. Since `read_log` keeps the latest
+        record per run_id, that `failed` record then overwrites the `ok` record
+        of an earlier good attempt: one stale .ckpt makes a finished run look
+        broken in sweep_status.json, and the .ckpt itself is gitignored so it
+        exists on exactly one disk nobody can see.
+
+        `torch` is imported lazily because sweep.py otherwise runs without it.
+        An ImportError means no trainer can run here either, so the honest
+        answer is "cannot tell", and the caller restarts rather than resumes.
+        """
+        try:
+            import torch
+            from src.checkpoint import CHECKPOINT_VERSION, config_matches
+        except ImportError:
+            return "no torch here to read the checkpoint"
+        try:
+            state = torch.load(self.checkpoint_path, map_location="cpu",
+                               weights_only=False)
+        except Exception as exc:                  # noqa: BLE001 - corrupt file
+            return f"checkpoint is unreadable ({type(exc).__name__})"
+        if not isinstance(state, dict):
+            return "checkpoint file is not a checkpoint"
+        if state.get("version") != CHECKPOINT_VERSION:
+            return (f"checkpoint version {state.get('version')!r} != "
+                    f"{CHECKPOINT_VERSION}")
+        return config_matches(state, self.config_expected())
+
     def can_resume(self) -> bool:
-        """True when a partial run has a checkpoint to continue from.
+        """True when a partial run has a usable checkpoint to continue from.
 
         This is the difference between a power cut costing 10 episodes and
         costing the whole run. The checkpoint is written every N episodes, so a
         run interrupted at 4h of a 6h budget resumes from ~4h, not from 0.
+
+        "Usable" is load-bearing: a file named `.ckpt` is not enough. It must
+        also belong to this run (see `checkpoint_mismatch`), or resuming it
+        produces a failed run instead of a fresh one.
         """
         if self.trainer == "variance":
             return False            # one-shot job, nothing to continue
-        return self.checkpoint_path.exists() and rows_in(self.csv_path) > 0
+        if not self.checkpoint_path.exists() or rows_in(self.csv_path) <= 0:
+            return False
+        return self.checkpoint_mismatch() == ""
 
 
 def load_manifest(path: Path = MANIFEST) -> dict:
@@ -453,7 +529,16 @@ def set_aside_partial(spec: RunSpec) -> str:
     if not path.exists():
         return ""
     if rows_in(path) == 0:
+        # Header only: a run that died before its first logged episode. There is
+        # no evidence to keep, so the CSV goes, but the checkpoint must go with
+        # it. Leaving a .ckpt next to a deleted CSV strands a file that the next
+        # attempt reads as "resumable", and the trainer then refuses it because
+        # there are no rows to truncate. That failure repeats forever, because
+        # the .ckpt is never cleaned on a failed run either.
         path.unlink()
+        stale = spec.checkpoint_path
+        if stale.exists():
+            stale.unlink()
         return ""
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     dest = path.with_name(f"{path.stem}.partial-{stamp}.csv")
@@ -566,6 +651,14 @@ def run_one(spec: RunSpec, timeout: float = 0.0) -> dict:
     if already_done(spec):
         rec.update(status="skipped", rows=produced_rows(spec),
                    wall_seconds=0.0, note="already complete on disk")
+        # A finished run has no use for a checkpoint, and one left behind is
+        # invisible (gitignored) litter that makes the next reader wonder
+        # whether the run was interrupted. The trainer deletes its own on a
+        # clean finish; this covers a checkpoint restored from a copy.
+        stale = spec.checkpoint_path
+        if stale.exists():
+            stale.unlink()
+            rec["removed_checkpoint"] = True
         append_log(rec)
         return rec
 

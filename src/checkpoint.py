@@ -139,7 +139,13 @@ def config_matches(state: dict[str, Any], expected: dict[str, Any]) -> str:
     for key, want in expected.items():
         have = state.get(key)
         if have is None:
-            continue
+            # A key the checkpoint does not carry cannot be shown to match. For
+            # a resume guard, "absent" has to mean "different", otherwise a
+            # checkpoint written before a field existed passes the check that
+            # exists to catch exactly that.
+            return (f"{key} is missing from the checkpoint, which asks for "
+                    f"{want!r}; it was written by a version that did not "
+                    f"record it")
         if isinstance(want, float):
             if abs(float(have) - want) > 1e-12:
                 return (f"{key} differs: checkpoint has {have!r}, this run "
