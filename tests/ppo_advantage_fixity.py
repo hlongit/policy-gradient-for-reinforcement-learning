@@ -89,16 +89,35 @@ def main() -> int:
         print("is trained inside the epoch loop before the next epoch's GAE.")
         print("This is 'PPO with a moving baseline', not textbook PPO.")
 
-    # Entropy / grad-norm clipping presence, by attribute inspection of the loss
-    # helper's source rather than by grep, so the answer cannot be stale.
+    # Entropy / value-clipping presence. Checked by looking for the OPERATIONS in
+    # the source, not by substring search: an earlier version tested for "clip"
+    # and "value" anywhere in the function and reported value clipping as
+    # present because `torch.clamp` (on the ratio) and the word "value" in a
+    # comment both occur. That is a false positive, so look for the shapes that
+    # would actually implement each feature.
     import inspect
-    src = inspect.getsource(tb.policy_loss_ppo)
-    has_entropy = "entropy" in src.lower()
-    has_vclip = "clip" in src.lower() and "value" in src.lower()
+    import re
+
+    ppo_src = inspect.getsource(tb.policy_loss_ppo)
+    code_only = "\n".join(
+        re.sub(r"#.*$", "", line) for line in ppo_src.splitlines()
+    )
+
+    # Entropy bonus: a distribution .entropy() call, or an ent_coef multiplier.
+    has_entropy = bool(re.search(r"\.entropy\(|ent_coef|entropy_coef", code_only))
+
+    # Value clipping: a clamp/min/max applied to the VALUE loss or its target.
+    # `clamp` on the ratio is policy clipping, not value clipping, so require
+    # the clamped thing to be named value/vf/loss_v.
+    vs = re.findall(r"(?:clamp|clamp_)\s*\(\s*([A-Za-z_][\w.]*)", code_only)
+    has_vclip = any(("value" in v.lower() or "vf" in v.lower()
+                     or v.lower().startswith("loss_v")) for v in vs)
+    clamp_args = sorted(set(vs))
+
     print()
-    print(f"entropy term in policy_loss_ppo : {has_entropy}")
-    print(f"value clipping in policy_loss_ppo: {has_vclip}")
-    print("grad-norm clipping in the loop   : "
+    print(f"entropy term in policy_loss_ppo  : {has_entropy}")
+    print(f"value clipping (clamp on a value): {has_vclip}  clamp targets={clamp_args}")
+    print(f"grad-norm clipping in the loop   : "
           f"{'clip_grad_norm' in inspect.getsource(tb.train)}")
     return 0
 
