@@ -42,6 +42,7 @@ import argparse
 import csv
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -51,11 +52,12 @@ import highway_env  # noqa: F401  (registers highway-v0)
 import torch
 from torch.optim import Adam
 
+from src import checkpoint
 from src.critic import ValueNetwork, critic_loss
 from src.envs import DEFAULT_VEHICLES, env_config
 from src.policy import PolicyNetwork
 from src.returns import reward_to_go
-from src.runmeta import write_sidecar
+from src.runmeta import git_revision, write_sidecar
 from src.variants import TRAIN_MODES, get as get_variant
 from src.weights import TimeBaseline, compute_weights
 
@@ -71,6 +73,12 @@ CRITIC_LR = 1e-2        # the critic regresses onto a bounded target; it can
                         # take a larger step than the policy without oscillating
 
 MODES = TRAIN_MODES
+
+#: Checkpoint every N episodes. 10 episodes is ~80 s of work at 50 vehicles, so
+#: a power cut costs at most that much, and the write itself (a 21k-parameter
+#: MLP plus Adam moments) is under a millisecond. Setting it to 0 disables
+#: checkpointing; the sweep runner leaves it on.
+CHECKPOINT_EVERY = 10
 
 # Environment configuration used to live here as a literal. It now lives in
 # src/envs.py so that the six scripts that needed it share one definition;
@@ -138,8 +146,17 @@ def grad_norm(module: torch.nn.Module) -> float:
 def train_one_mode(mode: str, seed: int, epochs: int, gamma: float, lr: float,
                    critic_lr: float = CRITIC_LR,
                    vehicles: int = DEFAULT_VEHICLES,
-                   outdir: Path | str | None = None):
-    """Train one REINFORCE variant and return per-episode returns."""
+                   outdir: Path | str | None = None,
+                   resume: bool = False,
+                   checkpoint_every: int = CHECKPOINT_EVERY):
+    """Train one REINFORCE variant and return per-episode returns.
+
+    `resume=True` continues the run recorded in the CSV of this (seed, variant):
+    it loads the checkpoint next to it and continues at the next episode
+    boundary. See src/checkpoint.py for why the episode boundary is enough —
+    every episode is re-seeded from `seed + epoch`, so environment state never
+    needs to be saved.
+    """
     spec = get_variant(mode)          # raises ValueError listing valid modes
 
     if spec.min_batch > 1:
@@ -189,10 +206,71 @@ def train_one_mode(mode: str, seed: int, epochs: int, gamma: float, lr: float,
     log_dir = Path(outdir) if outdir else LOG_DIR
     log_dir.mkdir(parents=True, exist_ok=True)
     csv_path = log_dir / f"reinforce_{seed}_{mode}.csv"
-    with open(csv_path, "w", newline="") as f:
-        csv.writer(f).writerow(CSV_HEADER)
 
-    for epoch in range(epochs):
+    start_epoch = 0
+    state = checkpoint.load(csv_path) if resume else None
+    if resume:
+        if state is None:
+            raise SystemExit(
+                f"--resume was given but there is no usable checkpoint at "
+                f"{checkpoint.checkpoint_path(csv_path)}.\n"
+                f"A run that died before its first checkpoint cannot be "
+                f"resumed; start it again (possibly with --overwrite) or "
+                f"shorten --checkpoint-every."
+            )
+        mismatch = checkpoint.config_matches(state, {
+            "variant": mode, "seed": seed, "epochs": epochs,
+            "vehicles": vehicles, "gamma": gamma, "lr": lr,
+            "critic_lr": critic_lr,
+        })
+        if mismatch:
+            raise SystemExit(
+                f"checkpoint does not belong to this run: {mismatch}\n"
+                f"Resuming it would produce a log that claims to be one thing "
+                f"and is another. Delete the .ckpt, or ask for the values the "
+                f"checkpoint was made with."
+            )
+        model.load_state_dict(state["model"])
+        optimizer.load_state_dict(state["optimizer"])
+        if critic is not None and state.get("critic") is not None:
+            critic.load_state_dict(state["critic"])
+            critic_opt.load_state_dict(state["critic_optimizer"])
+        if t_baseline is not None and state.get("t_baseline") is not None:
+            t_baseline.load_state_dict(state["t_baseline"])
+        # The RNG position IS part of the run: action sampling is not re-seeded
+        # per episode, so restoring weights without it would resume the right
+        # policy with a different action stream.
+        torch.set_rng_state(state["rng_state"])
+        start_epoch = int(state["next_epoch"])
+        # The CSV has one row per episode written as it happened, so it may hold
+        # rows past the last checkpoint. Keep only the rows the checkpoint
+        # covers, or the resumed run would write those episodes twice.
+        kept = checkpoint.truncate_csv(csv_path, CSV_HEADER, start_epoch)
+        print(f"[{mode} seed={seed}] resuming at episode {start_epoch} "
+              f"({kept} rows kept, checkpoint from "
+              f"{state.get('saved_at', '?')})")
+    else:
+        with open(csv_path, "w", newline="") as f:
+            csv.writer(f).writerow(CSV_HEADER)
+
+    def write_checkpoint(next_epoch: int) -> None:
+        checkpoint.save(csv_path, {
+            "variant": mode, "seed": seed, "epochs": epochs,
+            "vehicles": vehicles, "gamma": gamma, "lr": lr,
+            "critic_lr": critic_lr,
+            "next_epoch": next_epoch,
+            "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "git_head": git_revision()[0],
+            "model": model.state_dict(),
+            "optimizer": optimizer.state_dict(),
+            "critic": critic.state_dict() if critic is not None else None,
+            "critic_optimizer": (critic_opt.state_dict()
+                                 if critic_opt is not None else None),
+            "t_baseline": (t_baseline.state_dict()
+                           if t_baseline is not None else None),
+        })
+
+    for epoch in range(start_epoch, epochs):
         obs_list, actions, log_probs, rewards = collect_trajectory(
             env, model, seed + epoch
         )
@@ -230,6 +308,18 @@ def train_one_mode(mode: str, seed: int, epochs: int, gamma: float, lr: float,
 
         loss = reinforce_loss(log_probs_t, weights.detach())
 
+        # A non-finite loss would otherwise be logged as nan for the remaining
+        # 200 episodes and produce a log that looks like a real run. Failing
+        # here instead makes the failure land in the sidecar with a traceback,
+        # which is the difference between "this run diverged" and "this run is
+        # suspicious but nobody noticed".
+        if not torch.isfinite(loss):
+            raise FloatingPointError(
+                f"non-finite loss at episode {epoch} "
+                f"(loss={loss.item()!r}, lr={lr}, gamma={gamma}). "
+                f"Usually the learning rate is too high for this variant; the "
+                f"log up to episode {epoch} is kept.")
+
         optimizer.zero_grad()
         loss.backward()
         g_norm = grad_norm(model)      # BEFORE step: grads still present
@@ -251,6 +341,11 @@ def train_one_mode(mode: str, seed: int, epochs: int, gamma: float, lr: float,
                 mode, vehicles,
             ])
 
+        # Checkpoint AFTER the CSV row is on disk, so the checkpoint never
+        # claims more progress than the log shows.
+        if checkpoint_every and (epoch + 1) % checkpoint_every == 0:
+            write_checkpoint(epoch + 1)
+
         if (epoch + 1) % 5 == 0 or epoch == 0:
             extra = f"  critic {c_loss_value:7.4f}" if spec.uses_critic else ""
             print(
@@ -260,6 +355,8 @@ def train_one_mode(mode: str, seed: int, epochs: int, gamma: float, lr: float,
             )
 
     env.close()
+    # Finished: the checkpoint exists only to survive an interruption.
+    checkpoint.remove(csv_path)
     return returns_log
 
 
@@ -282,6 +379,14 @@ def main():
                              "run exists")
     parser.add_argument("--overwrite", action="store_true",
                         help="replace an existing log for this (seed, mode)")
+    parser.add_argument("--resume", action="store_true",
+                        help="continue the run whose CSV is already here, from "
+                             "its last checkpoint. Requires a .ckpt next to it; "
+                             "see src/checkpoint.py for why an episode boundary "
+                             "is enough to resume exactly.")
+    parser.add_argument("--checkpoint-every", type=int,
+                        default=CHECKPOINT_EVERY,
+                        help="write a checkpoint every N episodes; 0 disables")
     args = parser.parse_args()
 
     log_dir = Path(args.outdir) if args.outdir else LOG_DIR
@@ -291,12 +396,15 @@ def main():
     # destroys the previous one. That is how a 300-episode baseline can be
     # lost to a quick `--epochs 30` sanity run. Refuse by default; the batch
     # runner passes --overwrite because it does its own skip/resume logic.
-    if csv_path.exists() and not args.overwrite:
+    # `--resume` is the third case: the CSV is expected to exist, and it is
+    # truncated to the checkpoint's position rather than rewritten.
+    if csv_path.exists() and not args.overwrite and not args.resume:
         with open(csv_path, encoding="utf-8") as f:
             n_rows = max(0, sum(1 for _ in f) - 1)
         raise SystemExit(
             f"{csv_path} already exists ({n_rows} episodes).\n"
             f"Refusing to overwrite. Either:\n"
+            f"  - pass --resume to continue it from its last checkpoint,\n"
             f"  - pick another seed, or\n"
             f"  - move the file aside, or\n"
             f"  - pass --overwrite if the old log is expendable."
@@ -304,7 +412,8 @@ def main():
 
     print(f"Training REINFORCE ({args.mode}) seed={args.seed} "
           f"epochs={args.epochs} gamma={args.gamma} lr={args.lr} "
-          f"vehicles={args.vehicles}")
+          f"vehicles={args.vehicles}"
+          + (" [resuming]" if args.resume else ""))
 
     # ---------------------------------------------------------------- record
     # Written in a finally block so a crash still leaves the sidecar. A run that
@@ -315,7 +424,8 @@ def main():
     try:
         train_one_mode(args.mode, args.seed, args.epochs, args.gamma, args.lr,
                        args.critic_lr, vehicles=args.vehicles,
-                       outdir=log_dir)
+                       outdir=log_dir, resume=args.resume,
+                       checkpoint_every=args.checkpoint_every)
         status = "ok"
         print(f"Done. CSV log: {csv_path}")
     except BaseException as exc:                       # noqa: BLE001
@@ -334,6 +444,8 @@ def main():
             "lr": args.lr,
             "critic_lr": args.critic_lr,
             "unit": "episode",
+            "resumed": bool(args.resume),
+            "resumable": checkpoint.checkpoint_path(csv_path).exists(),
             "row_count": (sum(1 for _ in open(csv_path, encoding="utf-8")) - 1
                           if csv_path.exists() else 0),
             "wall_seconds": round(time.time() - t0, 1),

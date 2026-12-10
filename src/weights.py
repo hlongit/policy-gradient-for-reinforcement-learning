@@ -128,6 +128,23 @@ class TimeBaseline:
         self._sum[:n] += g_t.detach()
         self._count[:n] += 1
 
+    def state_dict(self) -> dict:
+        """The running sums, for a mid-run checkpoint.
+
+        This IS learner state, not a cache: b_t is the mean over every episode
+        seen so far, so resuming without it restarts the baseline from zero and
+        makes the post-resume gradient a different estimator than the pre-resume
+        one. Same seed, same weights, different b_t is not the same run.
+        """
+        return {
+            "sum": None if self._sum is None else self._sum.clone(),
+            "count": None if self._count is None else self._count.clone(),
+        }
+
+    def load_state_dict(self, state: dict) -> None:
+        self._sum = state.get("sum")
+        self._count = state.get("count")
+
 
 WEIGHT_FNS = {
     "vanilla": weights_vanilla,

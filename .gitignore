@@ -27,6 +27,12 @@ results/figures/
 *.pth
 checkpoints/
 
+# Mid-run checkpoints (src/checkpoint.py). One per interrupted run at ~260 KB.
+# They are deleted when a run finishes, so anything left here is the residue of
+# a crash — useful on the machine that crashed, meaningless on another.
+*.ckpt
+*.ckpt.part
+
 # Scratch runs made while developing the sweep runner (deliberately broken
 # manifests, 3-episode sanity blocks, archived logs from before a purge). They
 # are not data, and they would sit in results/sweep/ next to the real blocks

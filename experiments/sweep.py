@@ -157,7 +157,7 @@ class RunSpec:
     def output_path(self) -> Path:
         return self.variance_json if self.trainer == "variance" else self.csv_path
 
-    def command(self) -> list[str]:
+    def command(self, resume: bool = False) -> list[str]:
         py = sys.executable
         note = self.note or f"sweep/{self.block}/{self.cfg_slug}"
         if self.trainer == "reinforce":
@@ -169,6 +169,8 @@ class RunSpec:
             for k in ("gamma", "lr", "critic_lr"):
                 if k in self.hyper:
                     cmd += [f"--{k.replace('_', '-')}", f"{self.hyper[k]:g}"]
+            if resume:
+                cmd.append("--resume")
             return cmd
         if self.trainer == "batch":
             cmd = [py, str(ROOT / "experiments" / "train_batch.py"),
@@ -179,12 +181,29 @@ class RunSpec:
             for k in ("gamma", "lam", "lr", "critic_lr", "ppo_epochs", "batch"):
                 if k in self.hyper:
                     cmd += [f"--{k.replace('_', '-')}", f"{self.hyper[k]:g}"]
+            if resume:
+                cmd.append("--resume")
             return cmd
         return [py, str(ROOT / "experiments" / "measure_variance.py"),
                 "--n", str(self.n_traj), "--epochs", str(self.epochs),
                 "--seed", str(self.seed),
                 "--vehicles", str(self.vehicles),
                 "--outdir", str(self.outdir)]
+
+    @property
+    def checkpoint_path(self) -> Path:
+        return self.csv_path.with_suffix(".ckpt")
+
+    def can_resume(self) -> bool:
+        """True when a partial run has a checkpoint to continue from.
+
+        This is the difference between a power cut costing 10 episodes and
+        costing the whole run. The checkpoint is written every N episodes, so a
+        run interrupted at 4h of a 6h budget resumes from ~4h, not from 0.
+        """
+        if self.trainer == "variance":
+            return False            # one-shot job, nothing to continue
+        return self.checkpoint_path.exists() and rows_in(self.csv_path) > 0
 
 
 def load_manifest(path: Path = MANIFEST) -> dict:
@@ -418,6 +437,10 @@ def set_aside_partial(spec: RunSpec) -> str:
     `--overwrite` destroys it too. Renaming keeps both the data and a clean
     target for the retry.
 
+    Only called when the run CANNOT be resumed (no checkpoint). When one exists,
+    the resume path keeps the CSV and truncates it to the checkpoint position
+    inside the trainer.
+
     A variance run has no CSV; its partial artifact is the JSON, and it is only
     ever written at the very end, so there is nothing half-finished to preserve
     — an existing JSON there means the previous run is complete (the caller
@@ -438,6 +461,12 @@ def set_aside_partial(spec: RunSpec) -> str:
     sidecar = path.with_suffix(".json")
     if sidecar.exists():
         shutil.move(str(sidecar), str(dest.with_suffix(".json")))
+    # A checkpoint without its CSV is ambiguous: it cannot be resumed (the
+    # trainer truncates the CSV to its position) and it would make the retry
+    # think it is resumable. Move it with the CSV.
+    ckpt = spec.checkpoint_path
+    if ckpt.exists():
+        shutil.move(str(ckpt), str(dest.with_suffix(".ckpt")))
     return dest.name
 
 
@@ -540,17 +569,37 @@ def run_one(spec: RunSpec, timeout: float = 0.0) -> dict:
         append_log(rec)
         return rec
 
-    moved = set_aside_partial(spec)
-    rec["set_aside"] = moved
+    # A short CSV can mean two different things, and they need opposite
+    # handling:
+    #
+    #  * a checkpoint exists -> the run was interrupted by something outside
+    #    this harness (power cut, reboot, killed process). Resuming continues
+    #    from the last checkpoint instead of throwing away hours of work. This
+    #    is the case the whole of src/checkpoint.py exists for.
+    #  * no checkpoint -> the run died before its first checkpoint, or died
+    #    inside a checkpoint write. Nothing is resumable; move the partial log
+    #    aside rather than delete it (it is still evidence of how far it got).
+    resume = spec.can_resume()
+    if resume:
+        rec["resumed"] = True
+        rec["set_aside"] = ""
+    else:
+        rec["resumed"] = False
+        rec["set_aside"] = set_aside_partial(spec)
     spec.outdir.mkdir(parents=True, exist_ok=True)
     stdout_path = spec.outdir / f"stdout_{spec.seed}_{spec.variant}.txt"
 
     t0 = time.time()
     rec["started_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    # Append for a resume (the log already holds earlier episodes; mode "w"
+    # would destroy them), overwrite-free otherwise because a clean run starts a
+    # fresh file inside the trainer.
     try:
-        with open(stdout_path, "w", encoding="utf-8") as out:
+        with open(stdout_path, "a" if resume else "w", encoding="utf-8") as out:
+            if resume:
+                out.write(f"\n=== resumed at {rec['started_at']} ===\n")
             proc = subprocess.run(
-                spec.command(), cwd=str(ROOT), stdout=out,
+                spec.command(resume=resume), cwd=str(ROOT), stdout=out,
                 stderr=subprocess.STDOUT, text=True, env=worker_env(),
                 timeout=timeout or None,
             )

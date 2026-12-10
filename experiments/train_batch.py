@@ -48,8 +48,10 @@ from __future__ import annotations
 
 import argparse
 import csv
+import math
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,11 +62,12 @@ import highway_env  # noqa: F401  (registers highway-v0)
 import torch
 from torch.optim import Adam
 
+from src import checkpoint
 from src.critic import ValueNetwork, critic_loss
 from src.envs import DEFAULT_VEHICLES, env_config  # noqa: E402
 from src.policy import PolicyNetwork
 from src.returns import reward_to_go
-from src.runmeta import write_sidecar
+from src.runmeta import git_revision, write_sidecar
 from src.variants import get as get_variant
 from src.weights import weights_vanilla_doc
 
@@ -75,6 +78,11 @@ GAMMA = 0.99
 LR = 1e-3
 CRITIC_LR = 1e-2
 BATCH = 8
+
+#: Checkpoint every N updates. One update is 8 episodes, so 5 updates is 40
+#: episodes (~2.5 min at 50 vehicles) — the most a power cut can cost. Turned
+#: off with 0.
+CHECKPOINT_EVERY = 5
 
 # `env_config` lives in src/envs.py so that no trainer can drift to a different
 # difficulty by editing its own copy of the dict. See the comment there for why
@@ -282,7 +290,9 @@ def grad_norm(module) -> float:
 def train(mode: str, seed: int, episodes: int, gamma: float, lr: float,
           critic_lr: float, lam: float, ppo_epochs: int, batch: int,
           vehicles: int = DEFAULT_VEHICLES,
-          outdir: Path | str | None = None):
+          outdir: Path | str | None = None,
+          resume: bool = False,
+          checkpoint_every: int = CHECKPOINT_EVERY):
     spec = get_variant(mode)
     if mode not in BATCH_MODES:
         raise SystemExit(
@@ -313,14 +323,64 @@ def train(mode: str, seed: int, episodes: int, gamma: float, lr: float,
     log_dir = Path(outdir) if outdir else LOG_DIR
     log_dir.mkdir(parents=True, exist_ok=True)
     csv_path = log_dir / f"batch_{seed}_{mode}.csv"
-    with open(csv_path, "w", newline="") as f:
-        csv.writer(f).writerow(CSV_HEADER)
+
+    start_update = 0
+    state = checkpoint.load(csv_path) if resume else None
+    if resume:
+        if state is None:
+            raise SystemExit(
+                f"--resume was given but there is no usable checkpoint at "
+                f"{checkpoint.checkpoint_path(csv_path)}.\n"
+                f"A run that died before its first checkpoint cannot be "
+                f"resumed; start it again (possibly with --overwrite)."
+            )
+        mismatch = checkpoint.config_matches(state, {
+            "variant": mode, "seed": seed, "episodes": episodes,
+            "vehicles": vehicles, "batch": batch, "gamma": gamma, "lam": lam,
+            "lr": lr, "critic_lr": critic_lr, "ppo_epochs": ppo_epochs,
+        })
+        if mismatch:
+            raise SystemExit(f"checkpoint does not belong to this run: "
+                             f"{mismatch}")
+        model.load_state_dict(state["model"])
+        opt.load_state_dict(state["optimizer"])
+        if critic is not None and state.get("critic") is not None:
+            critic.load_state_dict(state["critic"])
+            critic_opt.load_state_dict(state["critic_optimizer"])
+        torch.set_rng_state(state["rng_state"])
+        start_update = int(state["next_update"])
+        kept = checkpoint.truncate_csv(csv_path, CSV_HEADER, start_update)
+        print(f"[{mode} seed={seed}] resuming at update {start_update} "
+              f"({kept} rows kept, checkpoint from "
+              f"{state.get('saved_at', '?')})")
+    else:
+        with open(csv_path, "w", newline="") as f:
+            csv.writer(f).writerow(CSV_HEADER)
+
+    def write_checkpoint(next_update: int) -> None:
+        checkpoint.save(csv_path, {
+            "variant": mode, "seed": seed, "episodes": episodes,
+            "vehicles": vehicles, "batch": batch, "gamma": gamma, "lam": lam,
+            "lr": lr, "critic_lr": critic_lr, "ppo_epochs": ppo_epochs,
+            "next_update": next_update,
+            "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "git_head": git_revision()[0],
+            "model": model.state_dict(),
+            "optimizer": opt.state_dict(),
+            "critic": critic.state_dict() if critic is not None else None,
+            "critic_optimizer": (critic_opt.state_dict()
+                                 if critic_opt is not None else None),
+        })
 
     print(f"Training {mode} seed={seed} updates={n_updates} batch={batch} "
           f"({n_updates * batch} episodes) gamma={gamma} lam={lam} "
-          f"vehicles={vehicles}")
+          f"vehicles={vehicles}" + (f"  [resuming at {start_update}]"
+                                    if resume else ""))
 
-    for upd in range(n_updates):
+    for upd in range(start_update, n_updates):
+        # Episode seeds depend on the UPDATE INDEX, not on how many updates this
+        # process happens to have run, so a resumed update draws the same
+        # episodes as the uninterrupted one would have.
         eps = collect_episodes(envs, model, seed + upd * batch)
         mean_return = sum(e["return"] for e in eps) / len(eps)
         mean_steps = sum(e["steps"] for e in eps) / len(eps)
@@ -375,6 +435,15 @@ def train(mode: str, seed: int, episodes: int, gamma: float, lr: float,
             clip_frac = sum(clip_fracs) / len(clip_fracs)
             loss_value = float(loss_pi.item())
 
+        # Same reason as in train_reinforce.py: a nan logged for the remaining
+        # updates produces a log that looks like a real run. Fail here instead so
+        # the failure reaches the sidecar with a traceback.
+        if not math.isfinite(loss_value):
+            raise FloatingPointError(
+                f"non-finite policy loss at update {upd} "
+                f"(loss={loss_value!r}, lr={lr}, lam={lam}, ppo_epochs="
+                f"{ppo_epochs}). The log up to update {upd} is kept.")
+
         with open(csv_path, "a", newline="") as f:
             csv.writer(f).writerow([
                 upd, round(mean_return, 6), round(mean_steps, 3),
@@ -383,6 +452,9 @@ def train(mode: str, seed: int, episodes: int, gamma: float, lr: float,
                 round(clip_frac, 4) if mode == "ppo" else "",
                 mode, vehicles, (upd + 1) * batch,
             ])
+
+        if checkpoint_every and (upd + 1) % checkpoint_every == 0:
+            write_checkpoint(upd + 1)
 
         if (upd + 1) % 5 == 0 or upd == 0:
             extra = f"  critic {c_loss_value:8.4f}" if spec.uses_critic else ""
@@ -394,6 +466,8 @@ def train(mode: str, seed: int, episodes: int, gamma: float, lr: float,
 
     for env in envs:
         env.close()
+    # Finished: the checkpoint exists only to survive an interruption.
+    checkpoint.remove(csv_path)
     # `episodes` in the CSV counts what has actually been SAMPLED, not what was
     # asked for. A request of 300 episodes at batch 8 yields 37 updates = 296
     # episodes, and a reader comparing budgets between variants needs the 296.
@@ -423,16 +497,21 @@ def main() -> int:
                     help="free text stored in the sidecar, e.g. why this run "
                          "exists")
     ap.add_argument("--overwrite", action="store_true")
+    ap.add_argument("--resume", action="store_true",
+                    help="continue the run whose CSV is already here, from its "
+                         "last checkpoint. See src/checkpoint.py.")
+    ap.add_argument("--checkpoint-every", type=int, default=CHECKPOINT_EVERY,
+                    help="write a checkpoint every N updates; 0 disables")
     args = ap.parse_args()
 
     log_dir = Path(args.outdir) if args.outdir else LOG_DIR
     csv_path = log_dir / f"batch_{args.seed}_{args.mode}.csv"
-    if csv_path.exists() and not args.overwrite:
+    if csv_path.exists() and not args.overwrite and not args.resume:
         with open(csv_path, encoding="utf-8") as f:
             n = max(0, sum(1 for _ in f) - 1)
         raise SystemExit(
-            f"{csv_path} already exists ({n} updates). Pass --overwrite to "
-            f"replace it, or pick another seed."
+            f"{csv_path} already exists ({n} updates). Pass --resume to "
+            f"continue it, --overwrite to replace it, or pick another seed."
         )
 
     t0 = time.time()
@@ -440,7 +519,8 @@ def main() -> int:
     try:
         train(args.mode, args.seed, args.episodes, args.gamma, args.lr,
               args.critic_lr, args.lam, args.ppo_epochs, args.batch,
-              vehicles=args.vehicles, outdir=log_dir)
+              vehicles=args.vehicles, outdir=log_dir, resume=args.resume,
+              checkpoint_every=args.checkpoint_every)
         status = "ok"
         print(f"Done. CSV log: {csv_path}")
     except BaseException as exc:                       # noqa: BLE001
@@ -462,6 +542,8 @@ def main() -> int:
             "critic_lr": args.critic_lr,
             "ppo_epochs": args.ppo_epochs,
             "unit": "update",
+            "resumed": bool(args.resume),
+            "resumable": checkpoint.checkpoint_path(csv_path).exists(),
             "row_count": (sum(1 for _ in open(csv_path, encoding="utf-8")) - 1
                           if csv_path.exists() else 0),
             "wall_seconds": round(time.time() - t0, 1),
