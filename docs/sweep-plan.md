@@ -339,6 +339,27 @@ t0-pilot  ──✔ xong──┐
 
 `t2` và `t4` không chờ ai. `t3` là block duy nhất thật sự bị chặn.
 
+### Cái gì chạy song song được
+
+| Cặp | Song song? | Vì sao |
+|---|---|---|
+| `t2` ∥ `t4` | **được** | không đọc log của nhau |
+| `t2` ∥ `t1` | **được** | độc lập hoàn toàn |
+| `t4` ∥ `t1` | **được** | đo trên policy đóng băng riêng của nó |
+| `t3` ∥ `t1` | **không** | `t3` đọc log `t1` để xếp hạng top-2 |
+| `t3` ∥ `t2` | **không** (trừ khi đã có top-2) | cùng lý do |
+| hai seed trong cùng block | **được** | đây chính là cách `--shard` chia |
+| hai mức `vehicles` của `t2` | **được** | thư mục `v30`/`v40`/`v50` khác nhau |
+
+Nên lịch tối ưu về **wall clock** là: `t1` + `t2` + `t4` cùng lúc (nếu đủ core),
+rồi `t3` sau khi `t1` xong. Nhưng chúng giành core của nhau — 39 run cùng lúc
+trên 6 worker thì mỗi run chậm 6×, tổng công không đổi. Chia core cho ít block
+một lúc thì block đầu xong sớm hơn, dùng được cho hình và báo cáo sớm hơn.
+
+**Đề nghị thực tế:** `t1` một mình với **tất cả worker** (vì nó là block headline
+và cho 6 trong 8 hình cần vẽ), `t2` + `t4` chen vào sau. Đổi lại `t2`/`t4` xong
+muộn hơn, nhưng phần lớn bài nói có dữ liệu sớm hơn.
+
 ---
 
 ## Kiểm chung cho mọi block
@@ -400,5 +421,53 @@ skip-if-exists đọc từ file chứ không từ sổ của ai. Nên gộp = co
 1. `python experiments/sweep.py --status` → đọc `error_hint` của run đó.
 2. Đọc `stdout_<seed>_<mode>.txt` trong thư mục của run.
 3. Đọc sidecar `.json` → `traceback` đầy đủ.
-4. Sửa nguyên nhân, rồi chạy lại **đúng lệnh cũ**. Phần đã xong tự skip; phần
-   hỏng tự bị đổi tên sang `*.partial-*` rồi làm lại. Không xoá gì bằng tay.
+4. Sửa nguyên nhân, rồi chạy lại **đúng lệnh cũ**.
+
+Cách chạy lại phụ thuộc vào **có checkpoint hay không**, và `sweep.py` tự phân
+biệt:
+
+| Trạng thái trên đĩa | Nghĩa | Sweep làm gì |
+|---|---|---|
+| CSV đủ dòng | xong | skip |
+| CSV thiếu + **có `.ckpt`** | bị ngắt (mất điện, reboot, kill) | **resume** từ checkpoint, chạy `--resume` |
+| CSV thiếu + **không có `.ckpt`** | chết trước checkpoint đầu, hoặc chết trong lúc ghi checkpoint | đổi tên `*.partial-<stamp>.csv` (kèm `.ckpt` nếu có), chạy lại từ đầu |
+
+Nên một lần mất điện 12 tiếng giữa run **không** mất 12 tiếng: checkpoint mỗi
+10 episode (2.5 phút ở 50 xe), mất tối đa 10 episode. Và run resume xong vẫn
+so sánh được với các seed anh em, vì nó tiếp tục với **đúng luồng action** mà
+run không bị ngắt sẽ có — điều này được test, xem `tests/resume_check.py`.
+
+---
+
+## Checkpoint — cách một run sống sót
+
+`src/checkpoint.py`. Mỗi run ghi `{csv_stem}.ckpt` cạnh CSV sau mỗi
+`--checkpoint-every` episode (mặc định 10; batch: 5 update).
+
+Điểm mấu chốt: **không cần lưu trạng thái môi trường.** Mỗi episode được
+re-seed từ chỉ số biết trước (`env.reset(seed + epoch)`), nên trạng thái ở đầu
+episode k hoàn toàn xác định. Chỉ cần lưu những gì agent mang:
+
+```
+model · optimizer (Adam moments) · critic · critic optimizer ·
+TimeBaseline (running sum + count) · next_epoch · torch RNG state
+```
+
+Thiếu `rng_state` là hỏng: action sampling không re-seed theo episode, nên
+resume không có nó sẽ ra **policy đúng nhưng luồng action khác** — log trông
+hợp lý, prefix khớp, chỉ các dòng sau resume là khác. Đó là loại bug tệ nhất
+để phát hiện, nên `tests/resume_check.py` chứng minh nó khớp **từng dòng**:
+
+```
+PASS — a resumed run reproduces the uninterrupted run row for row
+```
+
+Test đó chạy hai run: một chạy liền mạch, một bị giết giữa khoảng checkpoint
+rồi resume, so CSV. Trùng khít, kể cả mọi action lấy sau điểm resume.
+
+Còn một nửa nữa: CSV có dòng ghi **vượt** checkpoint cuối. Resume từ episode
+k phải **cắt** các dòng đó trước, nếu không episode k sẽ bị ghi hai lần.
+`checkpoint.truncate_csv` làm việc đó, và test kiểm luôn.
+
+`*.ckpt` nằm trong `.gitignore`: run xong thì file bị xoá, nên cái còn lại là
+di vật của run đã chết — có nghĩa trên máy vừa chết, vô nghĩa ở máy khác.
