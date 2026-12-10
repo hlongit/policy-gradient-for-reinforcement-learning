@@ -1,25 +1,31 @@
-"""Verify that every weight function in src/weights.py is UNBIASED.
+"""Verify the weight functions in src/weights.py against the true gradient.
 
-Companion to tests/estimator_sanity.py. That file checks the three original
-variants with its own inline copy of the weights; this one imports the real
-functions from `src.weights`, so a change to the shipped code that silently
-breaks an estimator fails here.
+Companion to tests/estimator_sanity.py and tests/estimator_math_audit.py. That
+second one computes dJ by finite differences on a fully enumerated MDP and checks
+each estimator's EXPECTATION against it; this one samples trajectories from the
+shipped code and adds the sampling-noise reasoning and the variance ordering.
 
-The toy problem is deliberately tiny and fully enumerable: 2 states visited in
-a fixed order, 2 actions, T = 4 steps, reward 1 iff the action matches the
-state. J(θ) = E[Σ_t γ^t r_t] has a closed-form gradient, so "unbiased" can be
-checked as |E[ĝ] − g*| ≈ 0 rather than argued.
+The toy problem is deliberately tiny: 2 states visited in a fixed order, 2
+actions, T = 4 steps, reward 1 iff the action matches the state. J(θ) =
+E[Σ_t γ^t r_t] has a closed-form gradient, so "matches g*" can be checked as
+|E[ĝ] − g*| within the Monte Carlo noise rather than argued.
 
 What each variant is expected to do
 -----------------------------------
-vanilla        w_t = R(τ)          unbiased (past rewards average to zero)
-vanilla-doc    w_t = γ^t G_t       unbiased, and LOWER variance than vanilla:
-                                   it drops exactly the zero-mean terms
-rtg            w_t = G_t           unbiased, lowest variance of the three
-rtg-tbaseline  w_t = G_t − b_t     unbiased IF b_t comes from past episodes
+vanilla        w_t = R(τ)          matches g* (past rewards average to zero)
+vanilla-doc    w_t = γ^t G_t       matches g*, and LOWER variance than vanilla
+rtg            w_t = G_t           NOT g* at γ<1: it is the γ→1 form. Its
+                                   expectation is parallel to g* but scaled by
+                                   T/Σ_t γ^t (1.05-1.21x here). See the README
+                                   section "rtg is the documented gradient
+                                   WITHOUT the γ^t factor".
+rtg-tbaseline  w_t = G_t − b_t     matches rtg's expectation (same scaling),
+                                   lower variance than rtg
 
-The variance column is the point of the exercise: all four should agree on
-E[ĝ], and the ordering of trace(Cov) is what the report claims.
+The old docstring here said "all four are unbiased". That was true only because
+the check at 4 steps and γ=0.99 is too short to resolve rtg's 1.05x scaling
+inside the Monte Carlo noise. Do not tighten the tolerance to "fix" this: the
+bias is real and measured in estimator_math_audit.py.
 
 Run:
     python tests/variant_sanity.py
@@ -150,7 +156,9 @@ def main() -> int:
 
     print()
     print("Expectation:")
-    print("  |E g - g*| small for ALL four  -> all are unbiased estimators")
+    print("  |E g - g*| small for vanilla and vanilla-doc -> unbiased")
+    print("  rtg/rtg-tbaseline: same direction (cos 1.0) but a T/gamma-scaled")
+    print("  magnitude, not unbiased at gamma<1. See estimator_math_audit.py")
     print("  cos ~ 1.0000 for all four      -> none points the wrong way")
     print("  trace(Cov): vanilla > vanilla-doc > rtg, and rtg-tbaseline < rtg")
     print()

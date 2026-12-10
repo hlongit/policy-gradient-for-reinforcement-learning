@@ -280,7 +280,7 @@ that knows how to run it, not eleven call sites across four scripts.
 |---|---|---|---|---|
 | `vanilla` | `R(τ)` — whole-episode return, broadcast | 1 | no | per episode |
 | `vanilla-doc` | `γ^t · G_t` — the form in `docs/notation.md:51` | 1 | no | per episode |
-| `rtg` | `G_t` — reward-to-go | 1 | no | per episode |
+| `rtg` | `G_t` — reward-to-go (missing the `γ^t` factor, see note below) | 1 | no | per episode |
 | `rtg-tbaseline` | `G_t − b_t`, `b_t` from **past** episodes | 1 | no | per episode |
 | `baseline` | `G_t − V_φ(s_t)` | 1 | yes | per episode |
 | `vanilla-doc-b8` | `γ^t · G_t`, averaged over 8 episodes | 8 | no | per update |
@@ -337,6 +337,26 @@ vanilla-doc-b8 → ppo / a2c-gae   = what the rest of the algorithm buys
 
 Without it, "PPO beats vanilla" credits the algorithm for the batch.
 
+### `rtg` is the documented gradient WITHOUT the `γ^t` factor
+
+`rtg` uses `w_t = G_t`. At `γ < 1` that is **not** the gradient of
+`J(θ) = E[Σ_t γ^t r_t]`. Expanding `Σ_t G_t ∇log π_t` gives
+`Σ_k T_k γ^k r_k ∇log π_k`, where `T_k` is the number of steps before step k,
+so the step-k term is weighted `T_k` instead of `γ^k`. The two agree only at
+`γ = 1`, and at `γ = 0.9` the mismatch is already ~10% (measured by
+`tests/estimator_math_audit.py`, which computes `dJ` by finite differences
+rather than from any estimator).
+
+The practical effect is a **rescaling, not a wrong direction**: the estimator
+stays parallel to the true gradient (cosine 1.000000 in the audit), it just
+over-weights the whole update by `T/Σ_t γ^t`, which is ×1.05 at T=11,
+×1.10 at T=20 and ×1.21 at T=40 for the episode lengths this repo produces.
+So `rtg` ascends the right objective faster than the exact gradient would;
+with Adam the effect is smaller still. But any claim that `rtg` is the
+unbiased minimum-variance form of the estimator is wrong, and a table that
+compares it to `vanilla-doc` should state the factor. The fix, if it is ever
+wanted as a variant, is `w_t = γ^t · G_t`, which is exactly `vanilla-doc`.
+
 ### Why `rtg-tbaseline` is locked to batch 1
 
 Its baseline is the mean of `G_t` at each timestep over **past** episodes
@@ -349,7 +369,8 @@ variant rather than quietly producing a biased number.
 ### Verify the estimators before trusting them
 
 ```bash
-python tests/variant_sanity.py    # all four episode-level weights are unbiased
+python tests/variant_sanity.py    # E[ĝ] matches g* for vanilla, vanilla-doc, rtg-tbaseline
+python tests/estimator_math_audit.py  # every weight checked against dJ by finite differences
 python tests/ppo_clip_check.py    # clipping is live; 1 epoch of PPO == 1 A2C step
 python tests/estimator_sanity.py  # the original three, independent of src/weights
 ```
