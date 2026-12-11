@@ -89,6 +89,14 @@ SWEEP_ROOT = ROOT / "results" / "sweep"
 #: right answer is "keep both halves in arrival order".
 MACHINE = socket.gethostname().split(".")[0].lower() or "local"
 
+#: The shard this process owns, as "I/N", set once from --shard in main() and
+#: stamped into every record. Without it a result file records *that* a run was
+#: written but not *which partition of the manifest* claimed it, so a sweep
+#: killed and resumed on a different --shard (or a block rebalanced across
+#: machines) leaves no trace of the change and no way to prove two boxes never
+#: claimed the same run id.
+SHARD: str = ""
+
 
 def log_path(machine: str | None = None) -> Path:
     """One append-only log per machine. `write_status` reads all of them."""
@@ -608,6 +616,7 @@ def write_status() -> None:
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "git": dict(zip(("head", "dirty"), git_revision())),
         "machines": sorted({r.get("machine", "?") for r in runs.values()}),
+        "shards": sorted({r.get("shard") or "none" for r in runs.values()}),
         "logs": [p.name for p in all_log_paths()],
         "counts": {},
         "runs": sorted(runs.values(), key=lambda r: (r["block"], r["variant"],
@@ -644,7 +653,7 @@ def run_one(spec: RunSpec, timeout: float = 0.0) -> dict:
         "variant": spec.variant, "seed": spec.seed, "vehicles": spec.vehicles,
         "epochs": spec.epochs, "cfg": spec.cfg_slug, "hyper": spec.hyper,
         "outdir": str(spec.outdir), "expected_rows": spec.expected_rows,
-        "machine": MACHINE,
+        "machine": MACHINE, "shard": SHARD,
         "command": spec.command(),
     }
 
@@ -857,6 +866,12 @@ def main() -> int:
 
     if args.shard:
         specs = shard(specs, args.shard)
+        # Record it on every line this process writes. The partition is the
+        # thing that makes a kill-and-resume safe, so it has to be auditable
+        # from the results alone, not from the shell history of whoever
+        # launched it.
+        global SHARD
+        SHARD = args.shard
 
     if args.dry_run:
         n_blocks = len({s.block for s in specs})
