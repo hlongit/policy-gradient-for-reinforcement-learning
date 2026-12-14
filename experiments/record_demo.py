@@ -68,6 +68,14 @@ FPS = 8
 ENV_CONFIG = env_config()
 RENDER_CONFIG = {**env_config(), "screen_width": 1200, "screen_height": 300}
 
+# The clip must be recorded at the same traffic volume as the run whose number
+# it sits beside. `--vehicles` overrides both configs together so a 50-vehicle
+# comparison cannot silently be rendered as a 20-vehicle one.
+def _configure(vehicles: int) -> None:
+    global ENV_CONFIG, RENDER_CONFIG
+    ENV_CONFIG = env_config(vehicles)
+    RENDER_CONFIG = {**env_config(vehicles), "screen_width": 1200, "screen_height": 300}
+
 
 
 def rollout(env, policy, seed: int, deterministic: bool,
@@ -117,21 +125,38 @@ def rollout(env, policy, seed: int, deterministic: bool,
     return frames, total_reward, steps, crashed
 
 
-def train(policy, env, epochs: int, seed: int, lr: float = 1e-3, gamma: float = 0.99):
-    """REINFORCE with reward-to-go — the `rtg` variant from train_reinforce.py.
+def train(policy, env, epochs: int, seed: int, lr: float = 1e-3, gamma: float = 0.99,
+          variant: str = "rtg"):
+    """Train one policy, defaulting to `rtg`.
 
-    Deliberately NO baseline here. The clip is meant to illustrate the row of
-    the results table headed "Reward-to-go", so it must be produced by exactly
-    that estimator; adding a running baseline would record a different
-    algorithm from the one the numbers describe.
+    `variant="rtg"` is REINFORCE with reward-to-go and NO baseline, matching the
+    "Reward-to-go" row of the results table.
+
+    `variant="baseline"` adds a learned state-value critic and subtracts it, and
+    is the variant that topped the 50-vehicle matrix. `record_demo.py` exposes
+    both so a clip can be recorded for whichever row it sits beside, instead of
+    always recording `rtg` and captioning it with someone else's number.
     """
     opt = Adam(policy.parameters(), lr=lr)
     torch.manual_seed(seed)
     history = []
 
+    critic = None
+    critic_opt = None
+    if variant == "baseline":
+        from src.critic import ValueNetwork, critic_loss as _critic_loss
+        # Must match CRITIC_LR in train_reinforce.py (1e-2, 10x the policy lr:
+        # the critic regresses onto a bounded target, so it moves faster). Using
+        # the policy lr here would train a different estimator than the sweep ran.
+        # Kept as a local constant rather than imported so this recorder does not
+        # pull in the training script as a module.
+        CRITIC_LR = 1e-2
+        critic = ValueNetwork(obs_dim=25)
+        critic_opt = Adam(critic.parameters(), lr=CRITIC_LR)
+
     for ep in range(epochs):
         obs, _ = env.reset(seed=seed + ep)
-        log_probs, rewards = [], []
+        log_probs, rewards, states = [], [], []
         done = False
         while not done:
             x = torch.as_tensor(obs, dtype=torch.float32).flatten()
@@ -139,9 +164,24 @@ def train(policy, env, epochs: int, seed: int, lr: float = 1e-3, gamma: float = 
             obs, r, terminated, truncated, _ = env.step(a)
             log_probs.append(logp.squeeze(-1))
             rewards.append(float(r))
+            states.append(x)
             done = terminated or truncated
 
         weights = reward_to_go(rewards, gamma)
+
+        if variant == "baseline" and critic is not None and critic_opt is not None:
+            # The critic is fitted to the reward-to-go, then subtracted, which is
+            # exactly the `baseline` estimator the matrix ranked first. `critic_loss`
+            # is the repo's own, so this clip trains the same estimator the sweep ran.
+            S = torch.stack(states)
+            targets = weights.detach()
+            v = critic(S).squeeze(-1)
+            closs = _critic_loss(v, targets)
+            critic_opt.zero_grad()
+            closs.backward()
+            critic_opt.step()
+            weights = (targets - v.detach()).detach()
+
         loss = -(torch.stack(log_probs) * weights.detach()).mean()
 
         opt.zero_grad()
@@ -197,7 +237,19 @@ def main() -> int:
                     help="how many trained clips to record")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--eval-seed", type=int, default=1000)
+    ap.add_argument("--vehicles", type=int, default=None,
+                    help="traffic volume; must match the run the clip illustrates "
+                         "(defaults to the repo default)")
+    ap.add_argument("--out-suffix", default="",
+                    help="suffix for output filenames, e.g. '_v50_baseline'")
+    ap.add_argument("--variant", default="rtg", choices=("rtg", "baseline"),
+                    help="which estimator to train; must match the table row "
+                         "the clip illustrates")
     args = ap.parse_args()
+
+    if args.vehicles:
+        _configure(args.vehicles)
+        print(f"recording at {args.vehicles} vehicles")
 
     env = gym.make("highway-v0", render_mode="rgb_array", config=RENDER_CONFIG)
     # Training must NOT happen on the rendering env: with render_mode set, every
@@ -214,8 +266,8 @@ def main() -> int:
     print(f"  return {un_ret:.2f}  steps {un_steps}  crashed={un_crash}")
 
     # ---------------------------------------------------- train
-    print(f"\ntraining for {args.epochs} episodes...")
-    hist = train(policy, train_env, args.epochs, args.seed)
+    print(f"\ntraining for {args.epochs} episodes (variant={args.variant})...")
+    hist = train(policy, train_env, args.epochs, args.seed, variant=args.variant)
     train_env.close()
     print(f"  first 10 mean {np.mean(hist[:10]):.2f}  ->  "
           f"last 10 mean {np.mean(hist[-10:]):.2f}")
@@ -227,7 +279,7 @@ def main() -> int:
         frames, ret, steps, crash = rollout(
             env, policy, seed=args.eval_seed + i, deterministic=True
         )
-        path = OUT_DIR / f"trained_episode_{i}.gif"
+        path = OUT_DIR / f"trained_episode_{i}{args.out_suffix}.gif"
         imageio.mimsave(path, frames, fps=FPS)
         print(f"  {path.name}: return {ret:.2f}  steps {steps}  "
               f"crashed={crash}  ({len(frames)} frames)")
@@ -264,7 +316,7 @@ def main() -> int:
     # ---------------------------------------------------- side by side
     if first_trained:
         combo = side_by_side(un_frames, first_trained)
-        path = OUT_DIR / "untrained_vs_trained.gif"
+        path = OUT_DIR / f"untrained_vs_trained{args.out_suffix}.gif"
         imageio.mimsave(path, combo, fps=FPS)
         print(f"  {path.name}: {len(combo)} frames "
               f"(left = untrained, right = trained)")
