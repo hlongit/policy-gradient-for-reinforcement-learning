@@ -1,0 +1,53 @@
+{
+  "n_trajectories": 500,
+  "epochs": 40,
+  "gamma": 0.99,
+  "vehicles": 50,
+  "variants": {
+    "vanilla": {
+      "trace_cov": 22.842077255249023,
+      "mean_norm": 4.263810157775879,
+      "relative": 1.0,
+      "trace_normalised": 1.256434567241492,
+      "relative_normalised": 1.0,
+      "proj_var": 0.0010813991539180279,
+      "proj_rel": 1.0
+    },
+    "vanilla-doc": {
+      "trace_cov": 8.546120643615723,
+      "mean_norm": 2.622699499130249,
+      "relative": 0.37413938093795107,
+      "trace_normalised": 1.2424300667073582,
+      "relative_normalised": 0.9888537764725139,
+      "proj_var": 0.00040552657446824014,
+      "proj_rel": 0.37500174935311614
+    },
+    "rtg": {
+      "trace_cov": 9.402283668518066,
+      "mean_norm": 2.7316086292266846,
+      "relative": 0.4116212183091823,
+      "trace_normalised": 1.2600750075017306,
+      "relative_normalised": 1.0028974372045742,
+      "proj_var": 0.0004463911463972181,
+      "proj_rel": 0.4127903603215279
+    },
+    "rtg-tbaseline": {
+      "trace_cov": 18.01465606689453,
+      "mean_norm": 3.404611587524414,
+      "relative": 0.7886610252469411,
+      "trace_normalised": 1.554142472309988,
+      "relative_normalised": 1.2369466049649644,
+      "proj_var": 0.0008324277005158365,
+      "proj_rel": 0.7697691435210204
+    },
+    "baseline": {
+      "trace_cov": 13.379023551940918,
+      "mean_norm": 3.00282883644104,
+      "relative": 0.5857183391176242,
+      "trace_normalised": 1.4837586461409413,
+      "relative_normalised": 1.1809279088831026,
+      "proj_var": 0.0006228049751371145,
+      "proj_rel": 0.5759251548150595
+    }
+  }
+}

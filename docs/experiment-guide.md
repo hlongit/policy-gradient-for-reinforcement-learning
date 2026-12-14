@@ -111,6 +111,12 @@ một phần công lao thuộc về batch.
 
 ## 4. Kết quả
 
+> **Đọc mục 10d trước nếu bạn đang làm báo cáo.** Phép đo dưới đây chạy ở **20
+> xe, 3 seed** và là phép đo đầu tiên. Ma trận đầy đủ (50 xe, 8 seed, 112 run) ở
+> **mục 10d** là bảng nên trich dẫn. Giữ mục này lại vì nó cho thấy kết luận đã
+> đổi thế nào khi tăng số seed, và vì hình ở đây vẫn dùng được cho phần "trước và
+> sau".
+
 Return trung bình trên 50 episode cuối, trung bình 3 seed:
 
 ![tổng hợp tám biến thể](./figures/slide_v2_summary.png)
@@ -184,6 +190,11 @@ và nếu chỉ được chọn một hình, chọn hình step length, vì nó k
 ---
 
 ## 6. Đo phương sai — và một cái bẫy
+
+> **Số ở mục này đo ở 20 xe, 400 trajectory.** Bản 50 xe, 500 trajectory, 4 seed
+> nằm ở **mục 10f**, và kết luận thì giống hệt: cột thô giảm mạnh, cột chuẩn hoá
+> theo scale gần như đứng yên. Đọc mục 10f để lấy số trich dẫn; đọc mục này để
+> hiểu tại sao phép đo phải chuẩn hoá.
 
 Câu hỏi tự nhiên: các biến thể học tốt hơn **vì** chúng ít nhiễu hơn?
 
@@ -285,16 +296,18 @@ một phiên bản trước đây đánh giá trên chính env đang render và 
 
 | Điểm yếu | Thực tế | Ảnh hưởng |
 |---|---|---|
-| Số seed | 3 seed mỗi biến thể | Đủ thấy khoảng cách, chưa đủ cho khoảng tin cậy chặt |
-| Mật độ xe | 20 thay vì 50 | Bài dễ hơn mặc định, số không so được với chuẩn nào |
-| Log `baseline` | 157 / 30 / 30 episode | **Không dùng để kết luận baseline tốt hay xấu** |
+| Số seed | **8 seed** cho `t1-seed`, 4 cho `t2`/`t4` | `t1` đủ (p nhỏ nhất 0.0078); `t2` không thể tuyên bố ý nghĩa (p nhỏ nhất 0.125) |
+| Mật độ xe | **50 xe** cho `t1`/`t4`, 30/40/50 cho `t2` | Khớp mặc định env, so được với chuẩn |
+| Log `baseline` | **đủ 304/304 ở ma trận 50 xe** (bản cũ 157 / 30 / 30 là log cụt, đã bỏ) | Bản mới dùng được; bản cũ thì không |
 | Tính Markov | chỉ giữ 5 xe (25 số) | Xấp xỉ — xe ngoài tầm nhìn vẫn ảnh hưởng thật |
-| Đo phương sai | tại một policy đóng băng | Không giải thích trọn khác biệt suốt 300 episode |
-| Baseline offline | warm trên 200 trajectory | `rtg-tbaseline` bị đo sai theo hướng tệ hơn thực tế |
-| Seed phân tán | `vanilla-doc` seed 1 = 12.6 | 2/3 seed học tốt; đây là giới hạn, không phải may mắn |
+| Đo phương sai | tại một policy đóng băng sau 40 episode | Không giải thích trọn khác biệt suốt 304 episode |
+| Baseline offline | warm trên 250 trajectory (fit/eval tách đôi) | `rtg-tbaseline` có thể bị đo tệ hơn thực tế |
+| Seed phân tán | `vanilla-doc` sd 7.13, `rtg` sd 5.58 | 2 chế độ (học tốt / kẹt); mean che mất, phải đọc min–max |
+| `t3-hyper` | **bỏ** | Không có câu trả lời cho "winner có thật không"; xem mục 10d |
 
-**Không** nên dùng `baseline` (learned critic) trong bất kỳ bảng so sánh nào
-với các biến thể khác: log của nó ngắn hơn một bậc.
+**Không** nên dùng `baseline` của bản đo 20 xe (learned critic) trong bất kỳ bảng
+so sánh nào với các biến thể khác: log của nó ngắn hơn một bậc. Bản 50 xe ở mục
+10d thì dùng được, vì cả 8 seed đều đủ 304 episode.
 
 Về ba log `baseline` bị cắt: đã kiểm tra và **không có dấu hiệu crash**. Episode
 cuối của cả ba đều chạy đủ (seed 0 dừng ở episode 156, 40 bước, return 29.36;
@@ -543,6 +556,235 @@ thắng là đã lặng lẽ làm phán đoán đó.
 
 ---
 
+## 10d. Ma trận đầy đủ: 50 xe, 8 seed — và bốn kết luận
+
+Mục 4 và mục 6 ở trên đo ở **20 xe, 3 seed**. Đó là phép đo đầu tiên và nó vẫn
+đúng, nhưng nó không phải bài toán mặc định của `highway-v0`. Mục này là ma trận
+đầy đủ: **50 xe** (mặc định của env), **8 seed**, và mỗi run chạy **304
+episode**. Tổng cộng **112 run**, chạy trên hai máy.
+
+Đây là bảng nên dùng để báo cáo. Mục 4 giữ lại làm lịch sử của phép đo đầu tiên.
+
+### Ma trận gồm những gì
+
+| Block | Số run | Nội dung | Trả lời câu hỏi |
+|---|---|---|---|
+| `t1-seed` | 64 | 8 biến thể × 8 seed × 304 ep @ 50 xe | Xếp hạng có ổn định không? |
+| `t2-difficulty` | 48 | 4 biến thể × 4 seed × (30/40/50 xe) | Kết luận có bền theo độ khó? |
+| `t4-variance` | 4 | 4 seed × 500 trajectory @ 50 xe | Biến thể thắng có ít nhiễu hơn? |
+| `t3-hyper` | 0 | **bỏ** | Xem lý do bên dưới |
+
+`t3-hyper` bị bỏ có lý do và nên nói ra thay vì giấu: nó được thiết kế để quét
+gamma/lambda quanh **hai biến thể dẫn đầu**, với giả định rằng có một người
+thắng rõ ràng. Nhưng dữ liệu `t1-seed` cho thấy hai biến thể đầu **không tách
+được nhau** (xem bảng dưới: chênh 0.36 điểm, p = 0.73). Quét hyperparameter quanh
+một khoảng cách nhỏ hơn nhiễu của chính nó thì không trả lời được câu hỏi nào, mà
+vẫn tốn 26 giờ. Bỏ là quyết định dựa trên dữ liệu, không phải bỏ cho nhanh.
+
+### Kết quả `t1-seed`: 8 biến thể, 50 xe
+
+![xếp hạng tám biến thể ở 50 xe](./figures/sweep_v50_ranking.png)
+
+> **Phụ đề:** Return trung bình 50 episode cuối, thanh lỗi = ±1 sd trên 8 seed.
+> Cùng một vòng lặp, cùng optimizer, cùng 304 episode. Thứ duy nhất đổi là trọng
+> số `w_t` nhân với `∇log π`.
+
+| Biến thể | Trung bình | ± 95% CI | sd | min | max |
+|---|---|---|---|---|---|
+| `baseline` | **27.80** | 0.28 | 0.33 | 27.00 | 27.98 |
+| `rtg-tbaseline` | **27.45** | 0.85 | 1.01 | 25.01 | 27.99 |
+| `ppo` | 24.95 | 0.90 | 1.07 | 23.25 | 25.96 |
+| `rtg` | 23.46 | 4.67 | 5.58 | 13.23 | 27.91 |
+| `vanilla-doc` | 19.21 | 5.96 | 7.13 | 10.36 | 27.69 |
+| `a2c-gae` | 18.98 | 0.78 | 0.93 | 17.51 | 20.16 |
+| `vanilla-doc-b8` | 12.55 | 1.93 | 2.30 | 9.19 | 15.68 |
+| `vanilla` | 9.33 | 2.08 | 2.48 | 7.01 | 13.85 |
+
+So sánh cặp (cùng seed hai bên, sign test, n = 8 nên p nhỏ nhất đạt được là
+0.0078):
+
+| Cặp | Hiệu | thắng/hoà/thua | p | Đọc là |
+|---|---|---|---|---|
+| `baseline` vs `rtg-tbaseline` | +0.36 | 5/3/0 | **0.73** | **hoà** |
+| `baseline` vs `ppo` | +2.85 | 8/0/0 | 0.0078 | hơn rõ |
+| `rtg-tbaseline` vs `ppo` | +2.49 | 8/0/0 | 0.0078 | hơn rõ |
+| `ppo` vs `rtg` | +1.49 | 4/4/0 | 1.00 | hoà |
+| `rtg` vs `vanilla-doc` | +4.25 | 6/2/0 | 0.29 | chưa kết luận |
+| `a2c-gae` vs `vanilla-doc` | -0.23 | 4/4/0 | 1.00 | hoà |
+| `baseline` vs `vanilla` | +18.47 | 8/0/0 | 0.0078 | hơn rõ |
+
+### Kết luận 1: đây là **bốn tầng**, không phải một thứ hạng
+
+Đọc bảng cặp sẽ thấy không phải 8 biến thể xếp được thành 8 bậc. Chúng tạo thành
+bốn tầng, và trong mỗi tầng thì hiệu **không** phân biệt được với 0:
+
+| Tầng | Biến thể | Khoảng |
+|---|---|---|
+| A | `baseline`, `rtg-tbaseline` | 27.5–27.8 |
+| B | `ppo`, `rtg` | 23.5–25.0 |
+| C | `vanilla-doc`, `a2c-gae` | 19.0–19.2 |
+| D | `vanilla-doc-b8`, `vanilla` | 9.3–12.6 |
+
+Nói "`baseline` là người thắng" là một câu **quá mạnh**. Câu đúng là: `baseline`
+và `rtg-tbaseline` cùng thuộc tầng dẫn đầu, và tầng đó hơn tầng B một khoảng
+2.5–2.9 điểm với 8/8 seed thắng. Đây chính là loại câu mà sign test tồn tại để
+bảo vệ: `5/3` không phải "thắng sát nút", nó là "không thấy khác biệt".
+
+### Kết luận 2: trọng số quyết định gần hết, và bỏ quá khứ là bước nhảy lớn nhất
+
+`vanilla` 9.33 lên `baseline` 27.80 là **3.0 lần**, không thêm network nào, chỉ
+đổi công thức `w_t`. Trong đó bước nhảy lớn nhất vẫn là bỏ phần quá khứ khỏi
+trọng số: `vanilla` (9.33) lên `vanilla-doc` (19.21) gần **gấp đôi**.
+
+Một điểm mới so với mục 4: ở 20 xe, `vanilla-doc` (23.2) từng đứng trên
+`a2c-gae` (25.0) rất sát. Ở 50 xe với 8 seed, hai biến thể này **hoà** (19.21 vs
+18.98, p = 1.00). Nghĩa là khoảng cách nhỏ đó ở 3 seed là nhiễu, và 8 seed đã
+đóng nó lại.
+
+### Kết luận 3: hai biến thể "dở" không phải dở vì chưa học xong
+
+`vanilla` (9.33) và `vanilla-doc-b8` (12.55) đứng dưới một nửa `baseline`
+(13.90). Điều này khiến guard của `sweep.py` từ chối xếp hạng, vì nó cho rằng
+run như vậy là *chưa train xong*. Đã kiểm tra: **cả 16 run đều đủ 304/304
+episode và sidecar `status=ok`**. Đây là biến thể yếu thật, không phải log cụt.
+
+Bài học: một guard dựa trên điểm số sẽ báo động sai khi có biến thể yếu thật
+trong ma trận. Guard vẫn nên giữ, nhưng khi nó báo thì phải kiểm tra bằng số
+episode, không được giả định.
+
+### Kết luận 4: `rtg` và `vanilla-doc` bất ổn định, và đó là phát hiện
+
+Hai biến thể này có sd lớn nhất, và không phải nhiễu đo:
+
+| Biến thể | sd | min | max | Khoảng |
+|---|---|---|---|---|
+| `vanilla-doc` | 7.13 | 10.36 | 27.69 | **17.3 điểm** |
+| `rtg` | 5.58 | 13.23 | 27.91 | **14.7 điểm** |
+| `baseline` | 0.33 | 27.00 | 27.98 | 0.98 điểm |
+
+Cùng một estimator, cùng 8 seed, cùng 304 episode. `baseline` gần như không đổi
+theo seed; `vanilla-doc` và `rtg` có seed học rất tốt (27.7, 27.9) và có seed
+kẹt (10.4, 13.2). Vì vậy **trung bình của chúng là một con số che mất hai chế độ
+hoàn toàn khác nhau**, và bảng xếp hạng nên đọc kèm cột min/max chứ không chỉ
+mean.
+
+Đây là lý do không nên kết luận "`rtg` tốt hơn `vanilla-doc`": hiệu 4.25 với
+p = 0.29, trên hai biến thể mỗi cái có sd gấp 5 lần hiệu đó.
+
+---
+
+## 10e. Độ khó có làm đổi xếp hạng không?
+
+![xếp hạng theo độ khó](./figures/sweep_difficulty.png)
+
+> **Phụ đề:** Bốn biến thể, bốn seed mỗi điểm, 304 episode mỗi run. Trục x là số
+> xe trên đường. `rtg-tbaseline` giữ nguyên đỉnh ở cả ba mức; `a2c-gae` giữ
+> nguyên đáy.
+
+| Biến thể | 30 xe | 40 xe | 50 xe |
+|---|---|---|---|
+| `rtg-tbaseline` | **27.69** ±0.37 | **27.01** ±2.24 | **27.02** ±2.18 |
+| `ppo` | 24.97 ±1.18 | 24.84 ±2.23 | 24.82 ±2.11 |
+| `vanilla-doc` | 22.67 ±13.36 | 25.97 ±3.75 | 21.62 ±10.93 |
+| `a2c-gae` | 18.21 ±1.74 | 18.62 ±1.83 | 18.62 ±1.82 |
+
+**Xếp hạng bền.** `rtg-tbaseline` đứng đầu ở cả ba mức, `a2c-gae` đứng cuối ở cả
+ba. Hai biến thể giữa hoán đổi vị trí theo mức, nhưng khoảng cách của chúng nằm
+trong CI nên đó không phải đảo ngược thật.
+
+Điều đáng chú ý là **cột ± của `vanilla-doc`**: 13.36 ở 30 xe và 10.93 ở 50 xe.
+CI rộng như vậy vì nó có seed kẹt, đúng như kết luận 4 ở trên. Với 4 seed, p nhỏ
+nhất đạt được là 0.125, nên block này **không thể** tuyên bố ý nghĩa thống kê
+cho bất kỳ cặp nào. Nó chỉ trả lời được câu nó được thiết kế để trả lời: thứ tự
+có giữ nguyên không. Và câu trả lời là có.
+
+---
+
+## 10f. Phương sai ở 50 xe — và tại sao con số thô đánh lừa
+
+![phương sai gradient](./figures/sweep_variance.png)
+
+> **Phụ đề:** Cột xanh là `trace(Cov)` thô, tính lại theo vanilla. Cột cam là cùng
+> đại lượng chia cho bình phương `mean ‖g‖`. Cột xanh tụt xuống 0.36; cột cam
+> quay về quanh 1.0, thậm chí trên 1.0 với hai biến thể baseline. Phần lớn "giảm
+> phương sai" thực ra là gradient nhỏ đi, và Adam gần như không thấy điều đó.
+
+| Biến thể | `trace(Cov)` | so vanilla | chuẩn hoá theo scale | `mean ‖g‖` |
+|---|---|---|---|---|
+| `vanilla` | 29.96 | 1.00 | 1.00 | 4.82 |
+| `vanilla-doc` | 10.78 | **0.36** | 0.98 | 2.92 |
+| `rtg` | 11.97 | 0.40 | 1.00 | 3.05 |
+| `baseline` | 18.14 | 0.61 | 1.17 | 3.44 |
+| `rtg-tbaseline` | 25.99 | 0.87 | 1.23 | 4.03 |
+
+Con số này khớp với mục 6 (đo ở 20 xe): nhìn cột thô thì tưởng giảm 64% phương
+sai, nhìn cột chuẩn hoá thì phần lớn biến thể quay về quanh 1.00. Ở 50 xe kết
+luận đó còn rõ hơn, vì `rtg-tbaseline` chuẩn hoá ra **1.23** và `baseline` ra
+**1.17**, tức *tệ hơn* vanilla, trong khi `rtg-tbaseline` đứng thứ hai về return.
+Chỉ `vanilla-doc` (0.98) là thực sự không tệ đi, và mức 0.98 thì quá nhỏ để gọi
+là giảm phương sai thật.
+
+### Một căng thẳng thật, nên viết ra chứ không nên giấu
+
+Hai bảng xếp hạng **không** trùng nhau:
+
+| | return (t1-seed) | phương sai chuẩn hoá (t4) |
+|---|---|---|
+| `baseline` | **hạng 1** | 1.17 — tệ hơn vanilla |
+| `rtg-tbaseline` | hạng 2 | 1.23 — **tệ nhất** trong nhóm đo |
+| `ppo` | hạng 3 | không đo (cần critic trong training) |
+| `vanilla-doc` | hạng 5 | 0.98 — tốt nhất, nhưng chỉ hơn vanilla 2% |
+
+`vanilla-doc` có phương sai thấp nhất nhưng return thấp hơn `baseline` 8.6 điểm.
+`rtg-tbaseline` có phương sai cao nhất nhưng return cao thứ hai. Nghĩa là
+**"ít nhiễu" và "học tốt" là hai chuyện khác nhau ở bài toán này**, và báo cáo
+không được để người đọc suy ra cái này từ cái kia.
+
+Và cần nói rõ hơn mục 6 một bước: ở 50 xe, sau khi chuẩn hoá theo scale thì
+**không biến thể nào thực sự giảm phương sai**. Cái giảm 64% là `trace(Cov)` thô,
+tức là gradient nhỏ đi chứ không phải nhiễu ít đi. Phần "light hơn 60%" ở mục 6
+đến từ phép đo 20 xe; ở 50 xe với 4 seed, hiệu ứng đó biến mất.
+
+Lý do có thể: episode ở 50 xe rất ngắn (~14 bước, xem mục 5), nên baseline theo
+thời gian có ít chỗ để phát huy, trong khi reweight `γ^t` đã lấy đi phần lớn.
+Nhưng đây là **giả thuyết**, chưa có phép đo nào kiểm nó. Nói đúng mức: đo được
+thì báo, chưa đo thì để là giả thuyết.
+
+---
+
+## 10g. Cách ma trận này được chạy, và tại sao đáng tin
+
+Ghi lại vì một ma trận 112 run qua hai máy có nhiều chỗ để sai lặng lẽ.
+
+- **Một run = một job.** Không run nào dài quá ~5 giờ, nên máy chết chỉ mất một
+  run, không mất cả ma trận.
+- **`--shard I/N` chia theo run id đã sort**, nên hai máy không thể nhận cùng một
+  run. Chia đều 56/56 theo số run.
+- **`--machine <tên>`** để mỗi máy ghi log riêng, tránh merge conflict trong file
+  append-only.
+- **Shard được ghi vào record.** Trước đây `--shard` chỉ quyết định run nào thuộc
+  máy nào rồi biến mất, nên không có cách nào chứng minh hai máy không trùng run.
+  Nay mỗi record mang `shard="I/N"` và `--status` liệt kê tập shard đã sinh kết
+  quả.
+- **Kiểm tra chéo ba nguồn.** `experiments/trace_sweep.py` đối chiếu log, số dòng
+  CSV, và sidecar cho từng run, đồng thời **tính lại shard từ manifest** thay vì
+  tin vào trường đã lưu. Nhờ vậy nó dùng được trên log cũ viết trước khi có
+  trường shard.
+- **Kết quả cuối: 112/112 complete and consistent, 0 failed, 0 timeout.** 85 run
+  train trên máy thứ nhất, 27 run train trên máy thứ hai rồi merge sang, 54 file
+  kiểm bằng SHA256 khớp từng byte, 0 run bị trùng.
+- **Không commit file stdout.** 83 trong 98 file `stdout_*.txt` chứa đường dẫn
+  tuyệt đối của máy chạy. CSV, sidecar và log thì không. Nên bản trong repo chỉ
+  có CSV, sidecar, log và hình; stdout ở lại máy chạy.
+
+Lệnh tái tạo hình (chỉ đọc CSV, không cần torch):
+
+```bash
+python experiments/plot_sweep.py
+```
+
+---
+
 ## 11. Bản đồ file
 
 ```
@@ -563,6 +805,8 @@ experiments/
   sweep.py            ← ma trận lớn: skip-if-done, log append-only, sidecar
   sweep_manifest.json ← khai báo các block của ma trận
   sweep_report.py     ← mean ± CI, so sánh cặp, sign test
+  trace_sweep.py      ← đối chiếu log / CSV / sidecar, tính lại shard
+  plot_sweep.py       ← ba hình của ma trận 50 xe (chỉ đọc CSV)
   measure_variance.py ← phương sai gradient trên policy đóng băng
   baseline_quality.py ← chất lượng baseline (fit / eval tách rời)
   plot_results.py     ← hình theo episode (--logdir đọc được log sweep)
