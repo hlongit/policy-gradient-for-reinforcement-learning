@@ -653,6 +653,64 @@ Hệ quả: nếu muốn phân biệt chúng, phải **tăng độ khó** (nhi�
 giới hạn 40 bước) chứ không phải chạy thêm seed. Ở 50 xe, thêm seed chỉ thu hẹp
 CI quanh cùng một trần.
 
+### Vì sao return dừng ở ~28 mà không lên 40
+
+Đây là câu hỏi tự nhiên nhất khi nhìn bảng: trần lý thuyết là 40 (1.0 điểm mỗi
+bước × 40 bước, không chiết khấu), vậy tại sao biến thể tốt nhất chỉ được 27.8?
+Không phải vì policy "gần đúng", mà vì **phần thưởng mỗi bước bị chặn bởi chính
+cấu hình env**, và giới hạn đó đã được đo chứ không suy đoán.
+
+**Cấu hình thật của `highway-v0` (đọc từ env, không phải từ tài liệu):**
+
+| Tham số | Giá trị |
+|---|---|
+| `duration` | 40 bước |
+| `collision_reward` | -1 |
+| `high_speed_reward` | 0.4 |
+| `right_lane_reward` | 0.1 |
+| `normalize_reward` | True |
+
+**Cách normalize hoạt động.** `HighwayEnv._reward` tính tổng có trọng số rồi ánh
+xạ tuyến tính từ `[collision_reward, high_speed+right_lane] = [-1, 0.5]` về
+`[0, 1]`, sau đó nhân với `on_road`:
+
+```
+r = raw / 1.5 + 0.6667           (raw ∈ [-1, 0.5])
+```
+
+nên `raw = 0` cho `r = 0.667`. Vì tổng trọng số chỉ là 1.5, **một bước hoàn hảo
+chỉ cho 1.0 điểm**, và một bước "đi bình thường, không đâm" đã cho 0.667.
+
+**Đo thực tế trên 13 072 episode của ma trận:**
+
+| Số bước episode | Số episode | Return/bước |
+|---|---|---|
+| 1–9 | 2 846 | 0.700 |
+| 10–19 | 2 250 | 0.763 |
+| 20–29 | 1 171 | 0.759 |
+| 30–37 | 612 | 0.742 |
+| 38–40 | 6 193 | 0.709 |
+
+Hệ số tương quan giữa số bước và return/bước là **-0.056**, tức gần như bằng 0.
+Nói cách khác: **policy nào cũng kiếm ~0.70–0.76 điểm mỗi bước**, bất kể nó sống
+được 8 bước hay 40 bước. Không có biến thể nào "lái giỏi hơn" theo nghĩa kiếm
+nhiều điểm hơn trên mỗi bước.
+
+**Vì thế return ở đây thực chất là một đồng hồ đo thời gian sống.** `baseline`
+được 27.8 vì nó chạy 39.7 bước; `vanilla` được 9.3 vì nó chỉ chạy 11.4 bước rồi
+đâm. Cùng một tốc độ kiếm điểm, khác thời gian duy trì.
+
+**Trần thực tế = 40 × 0.70 ≈ 28.** Con số 28.50 mà `ppo` đạt được là sát trần đó
+(0.723/bước × 39.4 bước). Muốn vượt 28 thì policy phải vừa sống đủ 40 bước **vừa**
+đạt tốc độ cao hơn 0.70/bước, tức phải chạy nhanh hơn trên làn phải. Trong 6 193
+episode chạm 38–40 bước, return/bước trung bình là 0.709 chứ không cao hơn, nghĩa
+là **chưa biến thể nào học được cách vừa sống lâu vừa chạy nhanh**.
+
+Đây là lý do kết luận 1 nói bài toán bão hoà: không phải "các biến thể ngang nhau
+về chất lượng" mà là **trần thời gian 40 bước cộng với mức thưởng 0.70/bước đã
+chặn mọi khác biệt**. Muốn phân biệt chúng phải đổi một trong hai thứ đó, không
+phải chạy thêm seed.
+
 ### Kết luận 2: trọng số quyết định, và bỏ quá khứ là bước nhảy lớn nhất
 
 `vanilla` 9.33 lên `baseline` 27.80 là **3.0 lần**, không thêm network nào, chỉ
