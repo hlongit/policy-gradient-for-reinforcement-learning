@@ -32,6 +32,7 @@ FIGDIR = ROOT / "docs" / "figures"
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
 
 # Stable colours/order so every figure reads the same way.
 ORDER = ["vanilla", "vanilla-doc-b8", "vanilla-doc", "a2c-gae",
@@ -49,7 +50,15 @@ COLOR = {
 
 
 def tail_mean(csv_path: Path, tail: int = 50) -> float | None:
-    """Mean of the return column over the last `tail` rows."""
+    """Mean of the return column over the last `tail` EPISODES.
+
+    The two trainer families log different units: the reinforce-class CSVs have
+    one row per episode (304 rows), the batch-class CSVs have one row per update
+    averaging 8 episodes (38 rows). Slicing `rows[-tail:]` therefore means "the
+    last 50 episodes" for one family and "ALL 304 episodes" for the other, which
+    silently inflated the batch variants' numbers in an earlier version of this
+    file. So the slice is done on the logged `episodes` column, not on row count.
+    """
     try:
         with csv_path.open(encoding="utf-8", errors="replace") as f:
             rows = list(csv.DictReader(f))
@@ -58,12 +67,25 @@ def tail_mean(csv_path: Path, tail: int = 50) -> float | None:
     if not rows:
         return None
     col = "total_return" if "total_return" in rows[0] else "mean_return"
-    vals = []
-    for r in rows[-tail:]:
+    batch = "mean_return" in rows[0]
+
+    pairs = []
+    for i, r in enumerate(rows):
         try:
-            vals.append(float(r[col]))
+            ep = float(r.get("episodes", i + 1))
+            pairs.append((ep, float(r[col])))
         except (KeyError, TypeError, ValueError):
             continue
+    if not pairs:
+        return None
+
+    last_ep = max(ep for ep, _ in pairs)
+    cutoff = last_ep - tail
+    if batch:
+        # each point covers the 8 episodes ending at its `episodes` value
+        vals = [v for ep, v in pairs if ep > cutoff]
+    else:
+        vals = [v for ep, v in pairs if ep > cutoff] or [v for _, v in pairs[-tail:]]
     return statistics.mean(vals) if vals else None
 
 
@@ -200,11 +222,123 @@ def fig_variance() -> None:
     print("wrote sweep_variance.png")
 
 
+def fig_learning_curves() -> None:
+    """How each estimator improved, episode by episode, over 8 seeds.
+
+    Two traps this has to avoid, both of which the first version fell into:
+
+    1. The two trainer families log different units. The reinforce-class CSVs
+       have one row per EPISODE (304 rows). The batch-class CSVs have one row
+       per UPDATE, each averaging 8 episodes (38 rows). Plotting both against
+       row index would compress the batch runs by 8x and truncate everything
+       to 38 points. So the x axis is the logged episode count, not the row.
+    2. A run that hits the 40-step time limit stops discriminating: its return
+       saturates because the episode was cut off, not because the policy got
+       better. That is why the right panel also shows steps per episode.
+
+    Left panel:  return vs episode, mean over seeds, smoothed.
+    Right panel: steps vs episode, the same way. A rising step count with a
+                 rising return means "learned to survive longer"; a rising
+                 return at a flat step count means something else.
+    """
+    # variant -> list of runs; each run is (episodes[], returns[], steps[])
+    curves: dict[str, list[tuple[list[float], list[float], list[float]]]] = {}
+    d = SWEEP / "t1-seed" / "v50" / "base"
+    for csv_path in sorted(d.glob("*.csv")):
+        try:
+            _t, _seed, variant = csv_path.stem.split("_", 2)
+        except ValueError:
+            continue
+        rows = list(csv.DictReader(csv_path.open(encoding="utf-8", errors="replace")))
+        if not rows:
+            continue
+        head = rows[0]
+        ret_col = "total_return" if "total_return" in head else "mean_return"
+        step_col = "steps" if "steps" in head else "mean_steps"
+        # `episodes` is cumulative in the batch CSVs and equals index+1 in the
+        # reinforce CSVs, so it is the one honest common x axis.
+        eps, rets, steps = [], [], []
+        for i, r in enumerate(rows):
+            try:
+                eps.append(float(r.get("episodes", i + 1)))
+                rets.append(float(r[ret_col]))
+                steps.append(float(r[step_col]))
+            except (KeyError, TypeError, ValueError):
+                continue
+        if rets:
+            curves.setdefault(variant, []).append((eps, rets, steps))
+
+    if not curves:
+        print("no learning curves found")
+        return
+
+    def resample(runs, pick, grid=range(1, 305, 4)):
+        """Mean over seeds at each episode in `grid` (nearest logged point)."""
+        out = []
+        for g in grid:
+            vals = []
+            for eps, rets, steps in runs:
+                series = pick(rets, steps)
+                best_i, best_d = None, None
+                for i, e in enumerate(eps):
+                    dd = abs(e - g)
+                    if best_d is None or dd < best_d:
+                        best_i, best_d = i, dd
+                if best_i is not None and best_d is not None and best_d <= 8:
+                    vals.append(series[best_i])
+            out.append(sum(vals) / len(vals) if vals else float("nan"))
+        return out
+
+    def smooth(x, w=5):
+        out = []
+        for i in range(len(x)):
+            lo, hi = max(0, i - w), min(len(x), i + w + 1)
+            seg = [v for v in x[lo:hi] if v == v]
+            out.append(sum(seg) / len(seg) if seg else float("nan"))
+        return out
+
+    grid = list(range(1, 305, 4))
+    fig, (ax_ret, ax_step) = plt.subplots(1, 2, figsize=(13, 4.8))
+
+    for v in ORDER:
+        if v not in curves:
+            continue
+        runs = curves[v]
+        colour = COLOR.get(v, "#888")
+        r_ret = smooth(resample(runs, lambda r, s: r))
+        r_step = smooth(resample(runs, lambda r, s: s))
+        ax_ret.plot(grid, r_ret, color=colour, linewidth=1.7, label=v)
+        ax_step.plot(grid, r_step, color=colour, linewidth=1.5, label=v)
+
+    ax_ret.set_title("return vs episode (mean over 8 seeds)", fontsize=10)
+    ax_ret.set_ylabel("undiscounted return")
+    ax_ret.set_ylim(bottom=0)
+    ax_step.set_title("steps per episode: the 40-step cap is a ceiling",
+                      fontsize=10)
+    ax_step.set_ylabel("steps")
+    ax_step.axhline(40, color="black", linestyle=":", linewidth=1)
+    ax_step.text(6, 40.4, "time limit", fontsize=7.5)
+
+    for ax in (ax_ret, ax_step):
+        ax.set_xlabel("episode (logged; batch runs average 8 per point)")
+        ax.grid(alpha=0.3)
+        ax.set_axisbelow(True)
+    ax_ret.legend(fontsize=7.5, frameon=False, ncol=2)
+
+    fig.suptitle("Learning curves at 50 vehicles: 8 seeds, two trainer families",
+                 fontsize=11)
+    fig.tight_layout()
+    fig.savefig(FIGDIR / "sweep_learning_curves.png", dpi=150)
+    plt.close(fig)
+    print("wrote sweep_learning_curves.png")
+
+
 def main() -> int:
     FIGDIR.mkdir(parents=True, exist_ok=True)
     fig_ranking()
     fig_difficulty()
     fig_variance()
+    fig_learning_curves()
     return 0
 
 

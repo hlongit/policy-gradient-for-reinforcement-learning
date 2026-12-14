@@ -565,6 +565,11 @@ episode**. Tổng cộng **112 run**, chạy trên hai máy.
 
 Đây là bảng nên dùng để báo cáo. Mục 4 giữ lại làm lịch sử của phép đo đầu tiên.
 
+> **Kết luận một dòng:** bốn biến thể dẫn đầu (`baseline`, `ppo`,
+> `rtg-tbaseline`, `a2c-gae`) **không phân biệt được ở 50 xe**, vì cả bốn đều
+> chạm trần 40 bước của episode. Bài toán đã bão hoà, và muốn phân biệt chúng
+> thì phải tăng độ khó chứ không phải chạy thêm seed.
+
 ### Ma trận gồm những gì
 
 | Block | Số run | Nội dung | Trả lời câu hỏi |
@@ -576,10 +581,10 @@ episode**. Tổng cộng **112 run**, chạy trên hai máy.
 
 `t3-hyper` bị bỏ có lý do và nên nói ra thay vì giấu: nó được thiết kế để quét
 gamma/lambda quanh **hai biến thể dẫn đầu**, với giả định rằng có một người
-thắng rõ ràng. Nhưng dữ liệu `t1-seed` cho thấy hai biến thể đầu **không tách
-được nhau** (xem bảng dưới: chênh 0.36 điểm, p = 0.73). Quét hyperparameter quanh
-một khoảng cách nhỏ hơn nhiễu của chính nó thì không trả lời được câu hỏi nào, mà
-vẫn tốn 26 giờ. Bỏ là quyết định dựa trên dữ liệu, không phải bỏ cho nhanh.
+thắng rõ ràng. Nhưng dữ liệu `t1-seed` cho thấy **bốn** biến thể đầu không tách
+được nhau (chênh 0.14–1.09 điểm, p = 0.07–0.73). Quét hyperparameter quanh một
+khoảng cách nhỏ hơn nhiễu của chính nó thì không trả lời được câu hỏi nào, mà vẫn
+tốn 26 giờ. Bỏ là quyết định dựa trên dữ liệu, không phải bỏ cho nhanh.
 
 ### Kết quả `t1-seed`: 8 biến thể, 50 xe
 
@@ -592,65 +597,86 @@ vẫn tốn 26 giờ. Bỏ là quyết định dựa trên dữ liệu, không p
 | Biến thể | Trung bình | ± 95% CI | sd | min | max |
 |---|---|---|---|---|---|
 | `baseline` | **27.80** | 0.28 | 0.33 | 27.00 | 27.98 |
+| `ppo` | **27.59** | 0.50 | 0.60 | 26.60 | 28.50 |
 | `rtg-tbaseline` | **27.45** | 0.85 | 1.01 | 25.01 | 27.99 |
-| `ppo` | 24.95 | 0.90 | 1.07 | 23.25 | 25.96 |
+| `a2c-gae` | **26.71** | 0.94 | 1.13 | 25.17 | 28.50 |
 | `rtg` | 23.46 | 4.67 | 5.58 | 13.23 | 27.91 |
 | `vanilla-doc` | 19.21 | 5.96 | 7.13 | 10.36 | 27.69 |
-| `a2c-gae` | 18.98 | 0.78 | 0.93 | 17.51 | 20.16 |
-| `vanilla-doc-b8` | 12.55 | 1.93 | 2.30 | 9.19 | 15.68 |
+| `vanilla-doc-b8` | 15.17 | 4.07 | 4.86 | 8.39 | 22.18 |
 | `vanilla` | 9.33 | 2.08 | 2.48 | 7.01 | 13.85 |
 
-So sánh cặp (cùng seed hai bên, sign test, n = 8 nên p nhỏ nhất đạt được là
-0.0078):
+> **Đính chính.** Bản đầu của mục này ghi `ppo` 24.95, `a2c-gae` 18.98 và
+> `vanilla-doc-b8` 12.55, và kết luận rằng tám biến thể tạo thành "bốn tầng".
+> Sai. Ba biến thể đó thuộc nhóm batch, CSV của chúng ghi **một dòng mỗi update,
+> mỗi dòng là trung bình 8 episode** (38 dòng cho 304 episode). Đoạn code lấy
+> `rows[-50:]` vì thế lấy **toàn bộ 304 episode** cho ba biến thể đó, trong khi
+> các biến thể reinforce chỉ lấy 50 episode cuối. Sửa lại thì ba số tăng lên
+> 27.59 / 26.71 / 15.17, và toàn bộ kết luận phải viết lại. Bảng trên là bản đã
+> sửa.
 
-| Cặp | Hiệu | thắng/hoà/thua | p | Đọc là |
+So sánh cặp (cùng seed hai bên, sign test chính xác, n = 8 nên p nhỏ nhất đạt
+được là 0.0078):
+
+| Cặp | Hiệu | thắng/thua | p | Đọc là |
 |---|---|---|---|---|
-| `baseline` vs `rtg-tbaseline` | +0.36 | 5/3/0 | **0.73** | **hoà** |
-| `baseline` vs `ppo` | +2.85 | 8/0/0 | 0.0078 | hơn rõ |
-| `rtg-tbaseline` vs `ppo` | +2.49 | 8/0/0 | 0.0078 | hơn rõ |
-| `ppo` vs `rtg` | +1.49 | 4/4/0 | 1.00 | hoà |
-| `rtg` vs `vanilla-doc` | +4.25 | 6/2/0 | 0.29 | chưa kết luận |
-| `a2c-gae` vs `vanilla-doc` | -0.23 | 4/4/0 | 1.00 | hoà |
-| `baseline` vs `vanilla` | +18.47 | 8/0/0 | 0.0078 | hơn rõ |
+| `baseline` vs `ppo` | +0.22 | 5/3 | 0.727 | hoà |
+| `baseline` vs `rtg-tbaseline` | +0.36 | 5/3 | 0.727 | hoà |
+| `ppo` vs `rtg-tbaseline` | +0.14 | 3/5 | 0.727 | hoà |
+| `rtg-tbaseline` vs `a2c-gae` | +0.74 | 6/2 | 0.289 | chưa kết luận |
+| `a2c-gae` vs `rtg` | +3.25 | 6/2 | 0.289 | chưa kết luận |
+| `rtg` vs `vanilla-doc` | +4.25 | 5/3 | 0.727 | hoà |
+| `baseline` vs `a2c-gae` | +1.09 | 7/1 | 0.070 | gần ngưỡng |
+| `baseline` vs `rtg` | +4.34 | 7/1 | 0.070 | gần ngưỡng |
+| `baseline` vs `vanilla` | +18.47 | 8/0 | 0.008 | hơn rõ |
 
-### Kết luận 1: đây là **bốn tầng**, không phải một thứ hạng
+### Kết luận 1: bốn biến thể dẫn đầu **không phân biệt được**, và chúng đã chạm trần
 
-Đọc bảng cặp sẽ thấy không phải 8 biến thể xếp được thành 8 bậc. Chúng tạo thành
-bốn tầng, và trong mỗi tầng thì hiệu **không** phân biệt được với 0:
+Đây là kết luận quan trọng nhất và nó khác hẳn bản đầu:
 
-| Tầng | Biến thể | Khoảng |
-|---|---|---|
-| A | `baseline`, `rtg-tbaseline` | 27.5–27.8 |
-| B | `ppo`, `rtg` | 23.5–25.0 |
-| C | `vanilla-doc`, `a2c-gae` | 19.0–19.2 |
-| D | `vanilla-doc-b8`, `vanilla` | 9.3–12.6 |
+| | return (50 ep cuối) | steps (25 ep cuối) | % episode chạm 40 bước |
+|---|---|---|---|
+| `baseline` | 27.80 | 39.7 | 100% |
+| `rtg-tbaseline` | 27.45 | 39.5 | 100% |
+| `ppo` | 27.59 | 39.2 | 88% |
+| `a2c-gae` | 26.71 | 38.0 | ~50% |
 
-Nói "`baseline` là người thắng" là một câu **quá mạnh**. Câu đúng là: `baseline`
-và `rtg-tbaseline` cùng thuộc tầng dẫn đầu, và tầng đó hơn tầng B một khoảng
-2.5–2.9 điểm với 8/8 seed thắng. Đây chính là loại câu mà sign test tồn tại để
-bảo vệ: `5/3` không phải "thắng sát nút", nó là "không thấy khác biệt".
+Cả bốn đều ở quanh 27 điểm và **đều chạy gần hết 40 bước của giới hạn thời
+gian**. Nghĩa là bài toán ở 50 xe đã **bão hoà**: không còn chỗ để biến thể nào
+giỏi hơn, vì trần là 40 bước chứ không phải chất lượng policy. Mọi khác biệt
+0.2–1.1 điểm giữa bốn biến thể đầu đều nằm trong nhiễu (p = 0.29–0.73).
 
-### Kết luận 2: trọng số quyết định gần hết, và bỏ quá khứ là bước nhảy lớn nhất
+Câu đúng để viết trong báo cáo là: **bốn biến thể này tương đương nhau ở 50 xe**.
+Không phải "`baseline` thắng". Việc `baseline` có sd 0.33 (thấp nhất) vẫn là một
+điểm cộng thật, nhưng đó là độ ổn định, không phải điểm cao hơn.
+
+Hệ quả: nếu muốn phân biệt chúng, phải **tăng độ khó** (nhiều xe hơn, hoặc bỏ
+giới hạn 40 bước) chứ không phải chạy thêm seed. Ở 50 xe, thêm seed chỉ thu hẹp
+CI quanh cùng một trần.
+
+### Kết luận 2: trọng số quyết định, và bỏ quá khứ là bước nhảy lớn nhất
 
 `vanilla` 9.33 lên `baseline` 27.80 là **3.0 lần**, không thêm network nào, chỉ
 đổi công thức `w_t`. Trong đó bước nhảy lớn nhất vẫn là bỏ phần quá khứ khỏi
 trọng số: `vanilla` (9.33) lên `vanilla-doc` (19.21) gần **gấp đôi**.
 
-Một điểm mới so với mục 4: ở 20 xe, `vanilla-doc` (23.2) từng đứng trên
-`a2c-gae` (25.0) rất sát. Ở 50 xe với 8 seed, hai biến thể này **hoà** (19.21 vs
-18.98, p = 1.00). Nghĩa là khoảng cách nhỏ đó ở 3 seed là nhiễu, và 8 seed đã
-đóng nó lại.
+Nhưng lưu ý: `vanilla-doc` không phải biến thể mạnh. Nó học nhanh nhất (xem mục
+tiến trình học bên dưới) rồi tụt, và trung bình chỉ 19.21.
 
-### Kết luận 3: hai biến thể "dở" không phải dở vì chưa học xong
+### Kết luận 3: hai biến thể yếu nhất không phải "chưa học xong"
 
-`vanilla` (9.33) và `vanilla-doc-b8` (12.55) đứng dưới một nửa `baseline`
-(13.90). Điều này khiến guard của `sweep.py` từ chối xếp hạng, vì nó cho rằng
-run như vậy là *chưa train xong*. Đã kiểm tra: **cả 16 run đều đủ 304/304
-episode và sidecar `status=ok`**. Đây là biến thể yếu thật, không phải log cụt.
+`vanilla` 9.33 và `vanilla-doc-b8` 15.17 đứng dưới một nửa `baseline`. Điều này
+từng khiến guard của `sweep.py` từ chối xếp hạng, vì nó cho rằng run như vậy là
+*chưa train xong*. Đã kiểm tra: **cả 16 run đều đủ 304/304 episode và sidecar
+`status=ok`**. Đây là biến thể yếu thật.
+
+Điểm đáng chú ý: `vanilla` chỉ chạy trung bình **11.4 bước** so với 39.7 của
+`baseline`. Nó không "kém hơn một chút", nó **hỏng**: policy học được cách
+không đâm xe nhưng cũng không dám đi, nên episode kết thúc sớm. Đó là lý do
+return thấp, vì return và số bước ở env này gần như đo cùng một thứ.
 
 Bài học: một guard dựa trên điểm số sẽ báo động sai khi có biến thể yếu thật
-trong ma trận. Guard vẫn nên giữ, nhưng khi nó báo thì phải kiểm tra bằng số
-episode, không được giả định.
+trong ma trận. Guard nên giữ, nhưng khi nó báo thì phải kiểm tra bằng số episode
+và số bước, không được giả định.
 
 ### Kết luận 4: `rtg` và `vanilla-doc` bất ổn định, và đó là phát hiện
 
@@ -660,45 +686,77 @@ Hai biến thể này có sd lớn nhất, và không phải nhiễu đo:
 |---|---|---|---|---|
 | `vanilla-doc` | 7.13 | 10.36 | 27.69 | **17.3 điểm** |
 | `rtg` | 5.58 | 13.23 | 27.91 | **14.7 điểm** |
+| `vanilla-doc-b8` | 4.86 | 8.39 | 22.18 | 13.8 điểm |
 | `baseline` | 0.33 | 27.00 | 27.98 | 0.98 điểm |
 
 Cùng một estimator, cùng 8 seed, cùng 304 episode. `baseline` gần như không đổi
-theo seed; `vanilla-doc` và `rtg` có seed học rất tốt (27.7, 27.9) và có seed
-kẹt (10.4, 13.2). Vì vậy **trung bình của chúng là một con số che mất hai chế độ
-hoàn toàn khác nhau**, và bảng xếp hạng nên đọc kèm cột min/max chứ không chỉ
-mean.
+theo seed; `vanilla-doc` có seed học rất tốt (27.5) và có seed kẹt (10.4). Vì
+vậy **trung bình của chúng che mất hai chế độ hoàn toàn khác nhau**, và bảng xếp
+hạng phải đọc kèm min/max chứ không chỉ mean.
 
-Đây là lý do không nên kết luận "`rtg` tốt hơn `vanilla-doc`": hiệu 4.25 với
-p = 0.29, trên hai biến thể mỗi cái có sd gấp 5 lần hiệu đó.
+Đây là lý do không được kết luận "`rtg` tốt hơn `vanilla-doc`": hiệu 4.25 nhưng
+p = 0.727, trên hai biến thể mỗi cái có sd gấp hơn 1.3 lần hiệu đó.
 
----
+### Tiến trình học: mỗi episode, không chỉ điểm cuối
+
+![đường học](./figures/sweep_learning_curves.png)
+
+> **Phụ đề:** Trái: return theo episode, trung bình 8 seed, làm mượt. Phải: số
+> bước theo episode. Trục x là số episode đã ghi trong CSV, không phải số dòng,
+> vì nhóm batch ghi một dòng mỗi 8 episode.
+
+Ba điều chỉ nhìn đường học mới thấy, mà bảng điểm cuối che mất:
+
+1. **Mọi biến thể đều có một cú nhảy sớm rồi mới ổn định.** Trong 40 episode đầu,
+   cả `baseline`, `ppo`, `rtg-tbaseline` và `a2c-gae` đều vọt lên ~25 rồi tiếp tục
+   lên ~27. Nhưng `vanilla` và `vanilla-doc-b8` cũng vọt lên ~15–17 rồi **rơi
+   lại**. Nghĩa là "học được trong 40 episode đầu" chưa nói lên điều gì; điều
+   đáng đo là nó có **giữ** được không.
+2. **`baseline` giữ được, `vanilla-doc` không.** `baseline` phẳng ở ~27.8 suốt từ
+   episode 150 đến 304. `vanilla-doc` lên tới ~27 ở vài seed rồi tụt, kết thúc
+   trung bình 19.2. Đây chính là cơ chế tạo ra sd 7.13 ở kết luận 4.
+3. **Panel phải giải thích luôn vì sao return bão hoà.** Đường số bước của
+   `baseline`, `ppo`, `rtg-tbaseline` đều chạm đúng đường 40 và nằm ở đó. Return
+   không tăng thêm được vì episode bị cắt ở 40 bước, không phải vì policy hết
+   giỏi. Đây là lý do kết luận 1 nói bài toán đã bão hoà.
+
 
 ## 10e. Độ khó có làm đổi xếp hạng không?
 
 ![xếp hạng theo độ khó](./figures/sweep_difficulty.png)
 
 > **Phụ đề:** Bốn biến thể, bốn seed mỗi điểm, 304 episode mỗi run. Trục x là số
-> xe trên đường. `rtg-tbaseline` giữ nguyên đỉnh ở cả ba mức; `a2c-gae` giữ
-> nguyên đáy.
+> xe trên đường. `ppo` đứng đầu ở cả ba mức, `vanilla-doc` đứng cuối ở cả ba.
 
 | Biến thể | 30 xe | 40 xe | 50 xe |
 |---|---|---|---|
-| `rtg-tbaseline` | **27.69** ±0.37 | **27.01** ±2.24 | **27.02** ±2.18 |
-| `ppo` | 24.97 ±1.18 | 24.84 ±2.23 | 24.82 ±2.11 |
-| `vanilla-doc` | 22.67 ±13.36 | 25.97 ±3.75 | 21.62 ±10.93 |
-| `a2c-gae` | 18.21 ±1.74 | 18.62 ±1.83 | 18.62 ±1.82 |
+| `ppo` | **28.20** ±0.35 | **27.55** ±1.24 | **27.59** ±0.75 |
+| `rtg-tbaseline` | 27.69 ±0.38 | 27.01 ±2.24 | 27.02 ±2.18 |
+| `a2c-gae` | 26.15 ±1.03 | 26.52 ±1.88 | 26.52 ±1.88 |
+| `vanilla-doc` | 22.67 ±13.37 | 25.97 ±3.75 | 21.62 ±10.93 |
 
-**Xếp hạng bền.** `rtg-tbaseline` đứng đầu ở cả ba mức, `a2c-gae` đứng cuối ở cả
-ba. Hai biến thể giữa hoán đổi vị trí theo mức, nhưng khoảng cách của chúng nằm
-trong CI nên đó không phải đảo ngược thật.
+> **Đính chính.** Bản đầu của bảng này có `ppo` 24.97 / 24.84 / 24.82 và
+> `a2c-gae` 18.21 / 18.62 / 18.62, và nói `rtg-tbaseline` đứng đầu. Đó là cùng
+> một lỗi đếm dòng như mục 10d: `ppo` và `a2c-gae` đều là biến thể batch, nên
+> "50 dòng cuối" là cả 304 episode chứ không phải 50 episode cuối. Bảng trên là
+> bản đã sửa.
 
-Điều đáng chú ý là **cột ± của `vanilla-doc`**: 13.36 ở 30 xe và 10.93 ở 50 xe.
-CI rộng như vậy vì nó có seed kẹt, đúng như kết luận 4 ở trên. Với 4 seed, p nhỏ
-nhất đạt được là 0.125, nên block này **không thể** tuyên bố ý nghĩa thống kê
-cho bất kỳ cặp nào. Nó chỉ trả lời được câu nó được thiết kế để trả lời: thứ tự
-có giữ nguyên không. Và câu trả lời là có.
+**Xếp hạng bền.** `ppo` đứng đầu ở cả ba mức, `vanilla-doc` đứng cuối ở cả ba.
+Ba biến thể đầu cách nhau dưới 1.3 điểm ở mọi mức, và với 4 seed thì đó là nhiễu
+(p nhỏ nhất đạt được là 0.125), nên đọc đúng là **ba biến thể đầu tương đương**,
+không phải `ppo` thắng.
 
----
+**Điều đáng chú ý: độ khó gần như không làm gì cả.** `ppo` 28.20 ở 30 xe và
+27.59 ở 50 xe; `a2c-gae` 26.15 và 26.52. Tăng từ 30 lên 50 xe không làm biến thể
+nào tụt đáng kể. Đó là dấu hiệu thứ hai cho thấy **bài toán đang bão hoà ở trần
+40 bước**: thêm xe không làm khó hơn, vì policy đã chạm trần thời gian trước khi
+hết đường.
+
+Cột ± của `vanilla-doc` vẫn rộng (13.37 ở 30 xe, 10.93 ở 50 xe) vì nó có seed
+kẹt, đúng như kết luận 4. Với 4 seed, block này **không thể** tuyên bố ý nghĩa
+thống kê cho bất kỳ cặp nào; nó chỉ trả lời được câu nó được thiết kế để trả lời:
+thứ tự có giữ nguyên không. Và câu trả lời là có.
+
 
 ## 10f. Phương sai ở 50 xe — và tại sao con số thô đánh lừa
 
